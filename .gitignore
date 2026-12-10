@@ -5,3 +5,8 @@ node_modules/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+
+# Generated Next.js build and copied browser assets
+web/.next/
+web/out/
+web/public/

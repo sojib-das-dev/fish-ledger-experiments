@@ -25,6 +25,12 @@ const icon = (key) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 document.querySelectorAll('[data-icon]').forEach((node) => { node.innerHTML = icon(node.dataset.icon); });
 
 const byId = (id) => document.getElementById(id);
+const reactLedger = document.getElementById('ledger-runtime')?.ledger;
+
+function bindFormAction(name, node, event, handler) {
+  if (reactLedger) reactLedger.actions[name] = handler;
+  else node.addEventListener(event, handler);
+}
 const entry = byId('entry-form');
 const record = byId('record-form');
 const buyerInput = byId('buyer-input');
@@ -99,7 +105,12 @@ function api(path, body, method = 'POST') {
 }
 
 const shopPath = (resource, shop = state.shop) => 'shops/' + shop + '/' + resource;
+const reactFormStatuses = new Set(['entry-status', 'dialog-status', 'update-status', 'delete-status', 'debt-status']);
 function report(node, message, error = false) {
+  if (reactLedger && reactFormStatuses.has(node.id)) {
+    reactLedger.setFormState(node.id, { message, error });
+    return;
+  }
   node.textContent = message;
   node.hidden = !message;
   node.classList.toggle('error', error);
@@ -479,6 +490,10 @@ async function renderEntryLedger(keepOpen = false) {
 
 function syncEntryFields() {
   const disabled = !state.buyer || entrySaving || state.kind !== 'sale';
+  if (reactLedger) {
+    reactLedger.setFormState('saleControls', { disabled, saving: entrySaving });
+    return;
+  }
   for (const field of ['fish', 'rate', 'weight']) entry.elements[field].disabled = disabled;
   byId('save-entry').disabled = disabled;
   byId('clear-entry').disabled = entrySaving;
@@ -516,7 +531,9 @@ function previewTotal(form = entry, output = 'preview-total') {
   const grams = decimalPreview(form.elements.weight.value, 3) ?? 0n;
   const rate = decimalPreview(form.elements.rate.value, 2) ?? 0n;
   const cents = (grams * rate + 500n) / 1000n;
-  byId(output).textContent = cents <= 999999999999n ? money(Number(cents)) : '—';
+  const value = cents <= 999999999999n ? money(Number(cents)) : '—';
+  if (reactLedger) reactLedger.setFormState(output, value);
+  else byId(output).textContent = value;
 }
 
 function toggleOpeningNote() {
@@ -603,10 +620,14 @@ document.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
   if (button.dataset.view) changeView(button.dataset.view);
-  if (button.dataset.kind) changeKind(button.dataset.kind);
+  if (button.dataset.kind && !reactLedger) changeKind(button.dataset.kind);
   if (button.dataset.pick !== undefined) {
     pickBuyer(suggestionList[Number(button.dataset.pick)]);
-    if (state.kind === 'sale') entry.elements.fish.focus();
+    if (state.kind === 'sale' && reactLedger) {
+      const picked = state.buyer;
+      // The React sale fields become focusable after the buyer selection is rendered.
+      requestAnimationFrame(() => { if (state.kind === 'sale' && state.buyer === picked) entry.elements.fish.focus(); });
+    } else if (state.kind === 'sale') entry.elements.fish.focus();
     else buyerInput.focus();
   }
   const { action, buyer: id } = button.dataset;
@@ -627,18 +648,18 @@ document.addEventListener('click', (event) => {
   }
 });
 
-options.addEventListener('mousedown', (event) => event.preventDefault());
-buyerInput.addEventListener('focus', showSuggestions);
-buyerInput.addEventListener('click', () => { if (options.hidden) showSuggestions(); });
-buyerInput.addEventListener('blur', closeSuggestions);
-buyerInput.addEventListener('input', () => {
+bindFormAction('keepBuyerFocus', options, 'mousedown', (event) => event.preventDefault());
+bindFormAction('showBuyers', buyerInput, 'focus', showSuggestions);
+bindFormAction('openBuyers', buyerInput, 'click', () => { if (options.hidden) showSuggestions(); });
+bindFormAction('closeBuyers', buyerInput, 'blur', closeSuggestions);
+bindFormAction('searchBuyers', buyerInput, 'input', () => {
   state.buyer = null;
   updateBuyerNote();
   renderEntryLedger();
   syncEntryFields();
   showSuggestions();
 });
-buyerInput.addEventListener('keydown', (event) => {
+bindFormAction('buyerKeys', buyerInput, 'keydown', (event) => {
   if (event.key === 'Escape') closeSuggestions();
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
@@ -658,18 +679,19 @@ buyerInput.addEventListener('keydown', (event) => {
   }
 });
 
-entry.addEventListener('input', () => previewTotal());
+if (reactLedger) reactLedger.actions.changeKind = (event) => changeKind(event.currentTarget.dataset.kind);
+bindFormAction('previewSale', entry, 'input', () => previewTotal());
 function clearEntry() {
   entry.reset();
   pickBuyer(null);
   previewTotal();
   report(status, '');
 }
-byId('clear-entry').addEventListener('click', () => {
+bindFormAction('clearSale', byId('clear-entry'), 'click', () => {
   clearEntry();
   buyerInput.focus();
 });
-entry.addEventListener('submit', async (event) => {
+bindFormAction('saveSale', entry, 'submit', async (event) => {
   event.preventDefault();
   if (state.kind !== 'sale') return;
   if (!state.buyer) {
@@ -697,27 +719,27 @@ entry.addEventListener('submit', async (event) => {
   }
 });
 
-byId('add-buyer').addEventListener('click', () => openDialog('buyer'));
-byId('edit-opening').addEventListener('click', () => openDialog('opening'));
-record.elements.openingAmount.addEventListener('input', toggleOpeningNote);
-byId('dialog-cancel').addEventListener('click', () => byId('record-dialog').close());
-byId('add-phone').addEventListener('click', () => {
+bindFormAction('addBuyer', byId('add-buyer'), 'click', () => openDialog('buyer'));
+bindFormAction('editOpening', byId('edit-opening'), 'click', () => openDialog('opening'));
+bindFormAction('showOpeningNote', record.elements.openingAmount, 'input', toggleOpeningNote);
+bindFormAction('closeBuyerForm', byId('dialog-cancel'), 'click', () => byId('record-dialog').close());
+bindFormAction('addPhone', byId('add-phone'), 'click', () => {
   const buyer = state.data.buyers.find((item) => item.id === state.historyBuyer);
   if (buyer && !buyer.phone) openUpdate('phone', null, buyer);
 });
-byId('edit-buyer').addEventListener('click', () => {
+bindFormAction('editBuyer', byId('edit-buyer'), 'click', () => {
   const buyer = state.data.buyers.find((item) => item.id === state.historyBuyer);
   if (buyer) openUpdate('buyer', null, buyer);
 });
 const updateDialog = byId('update-dialog');
 const updateCancel = byId('update-cancel');
 const updateSave = updateForm.querySelector('[type="submit"]');
-updateCancel.addEventListener('click', () => updateDialog.close());
-updateDialog.addEventListener('cancel', (event) => {
+bindFormAction('closeUpdate', updateCancel, 'click', () => updateDialog.close());
+bindFormAction('cancelUpdate', updateDialog, 'cancel', (event) => {
   if (updateSave.disabled) event.preventDefault();
 });
-updateForm.addEventListener('input', () => previewTotal(updateForm, 'update-preview'));
-updateForm.addEventListener('submit', async (event) => {
+bindFormAction('previewUpdate', updateForm, 'input', () => previewTotal(updateForm, 'update-preview'));
+bindFormAction('saveUpdate', updateForm, 'submit', async (event) => {
   event.preventDefault();
   if (updateSave.disabled) return;
   const { kind, id, shop, day } = updateTarget;
@@ -746,15 +768,15 @@ updateForm.addEventListener('submit', async (event) => {
     updateSave.disabled = updateCancel.disabled = false;
   }
 });
-byId('delete-buyer').addEventListener('click', () => {
+bindFormAction('deleteBuyer', byId('delete-buyer'), 'click', () => {
   const buyer = state.data.buyers.find((item) => item.id === state.historyBuyer);
   if (buyer) openDelete('buyers', buyer.id, buyer);
 });
-deleteNo.addEventListener('click', () => deleteDialog.close());
-deleteDialog.addEventListener('cancel', (event) => {
+bindFormAction('closeDelete', deleteNo, 'click', () => deleteDialog.close());
+bindFormAction('cancelDelete', deleteDialog, 'cancel', (event) => {
   if (deleteYes.disabled) event.preventDefault();
 });
-deleteYes.addEventListener('click', async () => {
+bindFormAction('confirmDelete', deleteYes, 'click', async () => {
   if (!deleteDialog.open || deleteYes.disabled) return;
   const target = deleteTarget;
   const { resource, id, kind, shop } = target;
@@ -807,7 +829,7 @@ byId('download-dues').addEventListener('click', async (event) => {
     button.disabled = false;
   }
 });
-record.addEventListener('submit', async (event) => {
+bindFormAction('saveBuyer', record, 'submit', async (event) => {
   event.preventDefault();
   const feedback = byId('dialog-status');
   const button = record.querySelector('[type="submit"]');
@@ -844,8 +866,8 @@ function changeDebtDay(day) {
   changeDashboardDay(day);
 }
 
-byId('add-debt').addEventListener('click', () => openDebt());
-debtDayInput.addEventListener('change', () => changeDebtDay(debtDayInput.value));
+bindFormAction('addDebt', byId('add-debt'), 'click', () => openDebt());
+bindFormAction('debtDay', debtDayInput, 'change', () => changeDebtDay(debtDayInput.value));
 byId('debts-today').addEventListener('click', () => {
   changeDebtDay(state.today);
   debtDayInput.focus();
@@ -870,11 +892,11 @@ byId('debt-rows').addEventListener('click', (event) => {
 });
 const debtCancel = byId('debt-cancel');
 const debtSave = debtForm.querySelector('[type="submit"]');
-debtCancel.addEventListener('click', () => debtDialog.close());
-debtDialog.addEventListener('cancel', (event) => {
+bindFormAction('closeDebt', debtCancel, 'click', () => debtDialog.close());
+bindFormAction('cancelDebt', debtDialog, 'cancel', (event) => {
   if (debtSave.disabled) event.preventDefault();
 });
-debtForm.addEventListener('submit', async (event) => {
+bindFormAction('saveDebt', debtForm, 'submit', async (event) => {
   event.preventDefault();
   if (debtSave.disabled) return;
   const { id, day, shop } = debtTarget;
@@ -898,8 +920,8 @@ debtForm.addEventListener('submit', async (event) => {
   }
 });
 
-byId('minimum-due').addEventListener('input', renderDues);
-byId('dues-search').addEventListener('input', renderDues);
+bindFormAction('minimumDue', byId('minimum-due'), 'input', renderDues);
+bindFormAction('searchDues', byId('dues-search'), 'input', renderDues);
 const duesModes = document.querySelectorAll('[data-dues-mode]');
 function changeDuesMode(mode) {
   state.duesMode = mode;
@@ -907,14 +929,14 @@ function changeDuesMode(mode) {
   changeView('dues');
 }
 duesModes.forEach((button) => button.addEventListener('click', () => changeDuesMode(button.dataset.duesMode)));
-byId('history-search').addEventListener('input', renderHistoryBuyers);
+bindFormAction('searchHistory', byId('history-search'), 'input', renderHistoryBuyers);
 byId('change-history-buyer').addEventListener('click', async () => {
   await changeView('dues');
   if (state.view !== 'dues') return;
   const row = byId('dues-rows').querySelector('[data-action="history"][data-buyer="' + state.historyBuyer + '"]');
   (row || byId('dues-search')).focus();
 });
-byId('history-day').addEventListener('change', () => showHistoryDay());
+bindFormAction('historyDay', byId('history-day'), 'change', () => showHistoryDay());
 byId('clear-history-day').addEventListener('click', () => {
   byId('history-day').value = '';
   showHistoryDay();
@@ -929,7 +951,7 @@ async function startLedger() {
   }
   if (browserDemo) await offline.prepare();
   if (!demoMode) {
-    const { initWorkspace } = await import('./workspace.js');
+    const initWorkspace = reactLedger?.initializeAccount ?? (await import('./workspace.js')).initWorkspace;
     const user = await initWorkspace(api);
     if (!user) return;
     await offline.prepare(user);
