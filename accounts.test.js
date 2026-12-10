@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { createLedger, today } from './ledger.js';
+import { createLedgerServer } from './server.js';
+import { mutationVersion } from './public/sync-model.js';
+
+const password = 'fixture-password-only';
+const delivery = { send: async (mobile) => 'challenge-' + mobile, check: async (_id, code) => code === '123456' };
+
+test('verified workspace accounts enforce tenant, permissions, attribution and subscription access', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'fish-ledger-test-'));
+  const file = join(folder, 'test.sqlite');
+  const ledger = createLedger(file);
+  const server = createLedgerServer({ ledger, delivery });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    ledger.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  async function request(path, status, { cookie, method, body, originHeader } = {}) {
+    const headers = {};
+    if (cookie) headers.Cookie = cookie;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (originHeader) headers.Origin = originHeader;
+    const response = await fetch(origin + '/api/' + path, { method, headers, body: JSON.stringify(body) });
+    const json = await response.json();
+    assert.equal(response.status, status, JSON.stringify(json));
+    return { json, session: response.headers.get('set-cookie')?.split(';')[0] };
+  }
+  const post = (path, status, body, cookie) => request(path, status, { cookie, body, method: 'POST' });
+  const patch = (path, status, body, cookie) => request(path, status, { cookie, body, method: 'PATCH' });
+  const get = async (path, status, cookie) => (await request(path, status, { cookie })).json;
+  async function register(mobile, proprietor) {
+    const fields = { mobile, proprietor, business: 'একই আড়তের নাম', password };
+    const { json } = await post('auth/otp', 200, { mobile });
+    await post('auth/register', 400, { ...fields, challenge: json.challenge, code: '000000' });
+    const { session } = await post('auth/register', 200, { ...fields, challenge: json.challenge, code: '123456' });
+    assert.ok(session);
+    await post('auth/register', 400, { ...fields, challenge: json.challenge, code: '123456' });
+    return session;
+  }
+  await get('shops', 401);
+  await request('auth/otp', 403, { method: 'POST', body: { mobile: '01900000001' }, originHeader: 'https://other.example' });
+  const owner = await register('01900000001', 'প্রথম মালিক');
+  const other = await register('01900000002', 'দ্বিতীয় মালিক');
+  const { user, workspace } = await get('auth/session', 200, owner);
+  const root = 'shops/' + user.shopId + '/';
+  const otherId = (await get('auth/session', 200, other)).user.shopId;
+  assert.notEqual(otherId, user.shopId);
+  assert.equal((await get('shops', 200, owner)).shops.length, 1);
+  await get(root + 'dashboard?day=' + today(), 401);
+  await get(root + 'dashboard?day=' + today(), 404, other);
+  await get('shops/' + otherId + '/dashboard?day=' + today(), 404, owner);
+  await get('super/workspaces', 403, owner);
+  const { json: buyer } = await post(root + 'buyers', 201, { name: 'পাইকার', market: 'বাজার', openingAmount: '500' }, owner);
+  const { json: foreignBuyer } = await post('shops/' + otherId + '/buyers', 201, { name: 'পাইকার', market: 'বাজার' }, other);
+  await get(root + 'history/' + foreignBuyer.id, 400, owner);
+  await post(root + 'entries', 400, { buyerId: foreignBuyer.id, kind: 'payment', day: today(), amount: '100' }, owner);
+
+  const baseAssistant = { password, permissions: ['payments'], name: 'সহকারী' };
+  const { json: assistant } = await post('owner/assistants', 201, { ...baseAssistant, mobile: '01900000003' }, owner);
+  await post('owner/assistants', 201, { ...baseAssistant, mobile: '01900000004' }, owner);
+  const { session: secondAssistant } = await post('auth/login', 200, { mobile: '01900000004', password });
+  await post('owner/assistants', 400, { ...baseAssistant, mobile: '01900000005' }, owner);
+  await patch('owner/assistants/' + assistant.id, 400, { active: false }, other);
+  await post('auth/login', 401, { mobile: '01900000003', password: 'wrong-password' });
+  const { session: assistantSession } = await post('auth/login', 200, { mobile: '01900000003', password });
+  await get('owner/audit', 403, assistantSession);
+  await post(root + 'entries', 403, { buyerId: buyer.id, day: today(), kind: 'sale', rate: '20', weight: '2' }, assistantSession);
+  await post(root + 'entries', 201, { buyerId: buyer.id, day: today(), kind: 'payment', amount: '100', receiverId: user.id }, assistantSession);
+  const payment = (await get(root + 'history/' + buyer.id, 200, owner)).find((item) => item.kind === 'payment');
+  async function checkBuyerBalance(expected) {
+    const dashboard = await get(root + 'dashboard?day=' + today(), 200, owner);
+    const statement = await get(root + 'history/' + buyer.id, 200, owner);
+    const balance = statement.reduce((sum, item) => sum + (item.kind === 'payment' ? -item.amount : item.amount), 0);
+    assert.equal(balance, expected);
+    assert.equal(dashboard.buyers.find((item) => item.id === buyer.id).balance, balance);
+    assert.equal(dashboard.totalPayments, statement.filter((item) => item.kind === 'payment').reduce((sum, item) => sum + item.amount, 0));
+  }
+  await checkBuyerBalance(40000);
+  assert.equal(payment.receiverId, assistant.id);
+  assert.equal(payment.receiverName, 'সহকারী');
+  assert.ok(Number.isFinite(Date.parse(payment.receivedAt)));
+  await patch(root + 'entries/' + payment.id, 403, { kind: 'payment', amount: '120' }, assistantSession);
+  await patch(root + 'entries/' + payment.id, 400, { kind: 'opening', amount: '120' }, assistantSession);
+  await patch(root + 'entries/' + payment.id, 200, { kind: 'payment', amount: '120' }, owner);
+  await checkBuyerBalance(38000);
+  const history = await get(root + 'history/' + buyer.id, 200, owner);
+  assert.equal(history.find((item) => item.id === payment.id).receiverId, assistant.id);
+  const audit = await get('owner/audit', 200, owner);
+  const correction = audit.find((row) => row.resource === 'entries' && row.action === 'update');
+  assert.equal(correction.actor_id, user.id);
+  assert.equal(JSON.parse(correction.before_json).amount, 10000);
+  assert.equal(JSON.parse(correction.after_json).amount, 12000);
+  assert.ok(audit.some((row) => row.actor_id === assistant.id && row.resource === 'entries'));
+  assert.ok(audit.every((row) => row.shop_id === user.shopId));
+  await patch('owner/assistants/' + assistant.id, 200, { active: false }, owner);
+  await get(root + 'dashboard?day=' + today(), 401, assistantSession);
+  await request('owner/assistants/' + assistant.id, 200, { cookie: owner, method: 'DELETE', body: {} });
+  await post('owner/assistants', 201, { ...baseAssistant, mobile: '01900000005' }, owner);
+  assert.equal((await get(root + 'history/' + buyer.id, 200, owner)).find((item) => item.id === payment.id).receiverName, 'সহকারী');
+
+  await ledger.accounts.bootstrap({ name: 'সুপার অ্যাডমিন', mobile: '01900000009', password });
+  const { session: superSession } = await post('auth/login', 200, { mobile: '01900000009', password });
+  await get(root + 'dashboard?day=' + today(), 404, superSession);
+  const shops = await get('super/workspaces', 200, superSession);
+  assert.equal(shops.length, 2);
+  const { json: plan } = await post('super/plans', 200, { name: 'মাসিক', days: 30, price: '450', active: true }, superSession);
+  await patch('super/workspaces/' + user.shopId, 200, { active: false }, superSession);
+  assert.equal((await get(root + 'dashboard?day=' + today(), 403, owner)).code, 'workspace_unavailable');
+  assert.equal((await get('owner/audit', 403, owner)).code, 'workspace_unavailable');
+  for (const session of [owner, secondAssistant]) {
+    const paused = await get('auth/session', 200, session);
+    assert.equal(paused.available, false);
+    assert.equal(paused.workspace.active, 0);
+    assert.equal(paused.user.shopId, user.shopId);
+  }
+  assert.equal((await get('auth/session', 200, other)).available, true);
+  await get('shops/' + otherId + '/dashboard?day=' + today(), 200, other);
+  const renewal = { active: true, planId: plan.id, reference: 'fixture-renewal-1' };
+  const { json: renewed } = await patch('super/workspaces/' + user.shopId, 200, renewal, superSession);
+  assert.ok(renewed.expires > workspace.expires);
+  assert.deepEqual((await patch('super/workspaces/' + user.shopId, 200, renewal, superSession)).json, renewed);
+  await patch('super/workspaces/' + otherId, 400, renewal, superSession);
+  await get(root + 'dashboard?day=' + today(), 200, owner);
+  for (const session of [owner, secondAssistant]) {
+    const updated = await get('auth/session', 200, session);
+    assert.equal(updated.available, true);
+    assert.equal(updated.workspace.plan_id, plan.id);
+    assert.equal(updated.workspace.expires, renewed.expires);
+  }
+  await get(root + 'dashboard?day=' + today(), 200, secondAssistant);
+  await request(root + 'entries/' + payment.id, 200, { cookie: owner, method: 'DELETE', body: { kind: 'payment', confirmation: 'confirm' } });
+  await checkBuyerBalance(50000);
+
+  const fixture = new DatabaseSync(file);
+  fixture.prepare('UPDATE workspaces SET expires = ? WHERE shop_id = ?').run('2000-01-01', user.shopId);
+  fixture.close();
+  await get(root + 'dashboard?day=' + today(), 403, owner);
+  assert.equal((await get('auth/session', 200, owner)).available, false);
+  await post('auth/logout', 200, {}, owner);
+  assert.equal((await get('auth/session', 200, owner)).user, null);
+});
+
+test('attaches a legacy ledger without losing transactions and verifies an online backup', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'fish-ledger-migration-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, 'legacy.sqlite');
+  const snapshot = join(folder, 'backup.sqlite');
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE shops(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
+    CREATE TABLE buyers(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops(id), name TEXT NOT NULL,
+      market TEXT NOT NULL, UNIQUE(shop_id, name, market), UNIQUE(shop_id, id)) STRICT;
+    CREATE TABLE entries(id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL, day TEXT NOT NULL,
+      kind TEXT NOT NULL, amount INTEGER NOT NULL, fish TEXT, grams INTEGER, rate INTEGER,
+      FOREIGN KEY (shop_id, buyer_id) REFERENCES buyers(shop_id, id)) STRICT;
+    INSERT INTO shops VALUES (4, 'পুরোনো আড়ৎ');
+    INSERT INTO buyers VALUES (9, 4, 'আগের পাইকার', 'বাজার');
+    INSERT INTO entries VALUES (10, 4, 9, '2020-01-01', 'payment', 30000, NULL, NULL, NULL);`);
+  old.close();
+  const ledger = createLedger(file);
+  try {
+    await assert.rejects(ledger.accounts.bootstrap({ business: 'ভুল আড়ৎ', proprietor: 'মালিক', mobile: '01900000001', password }, 99));
+    assert.equal(ledger.accounts.workspace(4), undefined);
+    const id = await ledger.accounts.bootstrap({ business: 'পুরোনো আড়ৎ', proprietor: 'আগের মালিক', mobile: '01900000001', password }, 4);
+    const session = await ledger.accounts.login({ mobile: '01900000001', password }, 'fixture');
+    const user = ledger.accounts.session(session);
+    assert.equal(user.id, id);
+    assert.equal(user.shopId, 4);
+    assert.equal(ledger.history(4, 9)[0].receiverId, null);
+    ledger.asUser(user, () => ledger.addEntry(4, { buyerId: 9, day: today(), kind: 'payment', amount: '80' }));
+    const command = fileURLToPath(new URL('./manage.js', import.meta.url));
+    const result = spawnSync(process.execPath, [command, 'backup', snapshot], { env: { ...process.env, FISH_LEDGER_DB: file } });
+    assert.equal(result.status, 0, result.stderr.toString());
+    const restored = createLedger(snapshot);
+    try {
+      assert.equal(restored.accounts.workspace(4).business, 'পুরোনো আড়ৎ'.normalize('NFC'));
+      assert.deepEqual(restored.history(4, 9), ledger.history(4, 9));
+      assert.ok(restored.accounts.auditLog(4).some((row) => row.actor_id === id && row.resource === 'entries'));
+    } finally { restored.close(); }
+  } finally { ledger.close(); }
+});
+
+test('an operator can provision separate pilot owners without opening public registration', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'fish-ledger-pilot-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, 'pilot.sqlite');
+  const command = fileURLToPath(new URL('./manage.js', import.meta.url));
+  const owners = [
+    { business: 'প্রথম টেস্ট আড়ৎ', proprietor: 'প্রথম মালিক', mobile: '01900000001', password },
+    { business: 'দ্বিতীয় টেস্ট আড়ৎ', proprietor: 'দ্বিতীয় মালিক', mobile: '01900000002', password },
+  ];
+  const provision = (owner) => spawnSync(process.execPath, [command, 'create-owner'], {
+    env: { ...process.env, FISH_LEDGER_DB: file }, input: JSON.stringify(owner),
+  });
+  for (const owner of owners) {
+    const result = provision(owner);
+    assert.equal(result.status, 0, result.stderr.toString());
+  }
+  assert.equal(provision(owners[0]).status, 1);
+
+  const ledger = createLedger(file);
+  try {
+    const users = [];
+    for (const owner of owners) {
+      const token = await ledger.accounts.login(owner, 'fixture');
+      const user = ledger.accounts.session(token);
+      assert.equal(user.role, 'owner');
+      assert.equal(ledger.accounts.workspace(user.shopId).business, owner.business.normalize('NFC'));
+      assert.ok(ledger.accounts.auditLog(user.shopId).some((row) => row.action === 'provision' && row.actor_id === null));
+      users.push(user);
+    }
+    assert.notEqual(users[0].shopId, users[1].shopId);
+    assert.equal(ledger.shops().length, 2);
+  } finally { ledger.close(); }
+});
+
+test('offline sync is isolated, retries are idempotent, and concurrent edits are rejected', async (t) => {
+  const ledger = createLedger(':memory:');
+  const { id: shop } = ledger.addShop({ name: 'নমুনা আড়ৎ' });
+  const accountId = await ledger.accounts.bootstrap({ business: 'নমুনা আড়ৎ', proprietor: 'মালিক', mobile: '01900000001', password }, shop);
+  const { id: buyerId } = ledger.addBuyer(shop, { name: 'পরীক্ষার পাইকার', market: 'বাজার' });
+  const server = createLedgerServer({ ledger, delivery });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise((resolve) => server.close(resolve)); ledger.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const headers = { 'Content-Type': 'application/json' };
+  const login = await fetch(base + 'auth/login', { method: 'POST', headers, body: JSON.stringify({ mobile: '01900000001', password }) });
+  assert.equal(login.status, 200);
+  const endpoint = base + 'shops/' + shop + '/offline';
+  assert.equal((await fetch(endpoint)).status, 401);
+  headers.Cookie = login.headers.get('set-cookie').split(';')[0];
+  const send = async (body, status) => {
+    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+    const result = await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  };
+  const create = { accountId, uuid: randomUUID(), resource: 'entries', id: null, method: 'POST', expected: null,
+    fields: { buyerId, kind: 'payment', day: today(), amount: '70' } };
+  await send({ ...create, accountId: accountId + 1 }, 403);
+  const result = await send(create, 200);
+  assert.deepEqual(await send(create, 200), result);
+  assert.equal(ledger.history(shop, buyerId).length, 1);
+  const snapshot = await (await fetch(endpoint, { headers })).json();
+  const fields = { kind: 'payment', amount: '95' };
+  const edit = { accountId, uuid: randomUUID(), resource: 'entries', id: result.id, method: 'PATCH', fields,
+    expected: mutationVersion(snapshot, 'entries', result.id, 'PATCH', fields) };
+  ledger.updatePayment(shop, result.id, { amount: '80' });
+  assert.equal((await send(edit, 409)).code, 'sync_conflict');
+  assert.equal(ledger.history(shop, buyerId)[0].amount, 8000);
+});

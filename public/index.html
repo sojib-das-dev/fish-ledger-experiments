@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>জনসেবা মৎস্য আড়ৎ</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <aside class="sidebar" id="ledger-sidebar" hidden>
+    <div class="brand">
+      <span class="brand-mark" data-icon="fish" aria-hidden="true"></span>
+      <div><strong id="business-name">জনসেবা মৎস্য আড়ৎ</strong><small id="proprietor-name">প্রোপাইটর - সাকির আহাম্মেদ</small><small id="workspace-plan" hidden></small><small id="mode" hidden>ডেমো</small></div>
+    </div>
+    <nav aria-label="হিসাবের পাতা">
+      <button type="button" data-view="daily" aria-current="page"><span data-icon="grid"></span>দিনের হিসাব</button>
+      <button type="button" data-view="dues"><span data-icon="wallet"></span>বাকি তালিকা</button>
+      <button type="button" data-view="debts"><span data-icon="cash"></span>দেনা সমূহ</button>
+      <button type="button" id="open-account" hidden><span data-icon="users"></span>অ্যাকাউন্ট</button>
+    </nav>
+    <div id="offline-controls" class="offline-controls" hidden>
+      <p id="offline-state" role="status" aria-live="polite"></p>
+      <div><button id="offline-retry" type="button" hidden>সিঙ্ক চেষ্টা করুন</button><button id="offline-archive" type="button" hidden>আটকে থাকা এন্ট্রি আলাদা রাখুন</button><button id="offline-export" type="button">ব্যাকআপ</button>
+        <label class="offline-restore">ব্যাকআপ খুলুন<input id="offline-restore" type="file" accept="application/json,.json"></label></div>
+    </div>
+  </aside>
+  <main id="ledger-main" hidden>
+    <header class="page-head" id="ledger-page-head">
+      <div><h1 id="page-title">দিনের হিসাব</h1><p id="page-subtitle">মাছ বিক্রি, জমা ও পাওনা এক জায়গায়</p></div>
+    </header>
+    <div class="global-error" id="global-error" role="alert" hidden></div>
+    <div class="layout" id="daily">
+      <section class="panel entry" id="entry">
+        <header class="entry-head"><span class="entry-icon" data-icon="edit"></span><div><h2>নতুন এন্ট্রি</h2><p class="field-note" id="latest-entry" hidden>সর্বশেষ এন্ট্রি · <strong id="latest-buyer"></strong><span id="latest-market"></span></p><p class="field-note" id="sale-count" aria-live="polite">আজকে মোট দাগ ০ টি</p></div></header>
+        <div class="entry-tabs" id="entry-tabs" role="group" aria-label="এন্ট্রির ধরন">
+          <button type="button" data-kind="sale" data-allow="sales" aria-pressed="true">মাছ বিক্রি</button>
+          <button type="button" data-kind="payment" data-allow="payments" aria-pressed="false">জমা</button>
+        </div>
+        <form id="entry-form" novalidate>
+          <div class="buyer-wrap">
+            <div class="field-head"><label for="buyer-input">পাইকার</label><button id="add-buyer" class="action-button" data-allow="buyers" type="button"><span data-icon="add-user"></span>নতুন পাইকার</button></div>
+            <input id="buyer-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="buyer-options" autocomplete="off" placeholder="নাম বা বাজার লিখুন">
+            <div class="suggestions" id="buyer-options" role="listbox" hidden></div>
+            <p id="buyer-note" class="buyer-note" hidden></p>
+          </div>
+          <div id="sale-fields">
+            <label>মাছের নাম (ঐচ্ছিক)<input name="fish" list="fish-names" maxlength="100" autocomplete="off" placeholder="যেমন রুই" disabled></label>
+            <datalist id="fish-names"></datalist>
+            <div class="field-pair">
+              <label>দর (৳/কেজি)<input name="rate" inputmode="decimal" placeholder="০.০০" disabled></label>
+              <label>ওজন (কেজি)<input name="weight" inputmode="decimal" placeholder="০.০০" disabled></label>
+            </div>
+            <div class="entry-total"><span>মোট বিক্রি</span><strong id="preview-total">৳০</strong></div>
+          </div>
+          <p class="form-status" id="entry-status" role="status" hidden></p>
+          <div class="entry-actions"><button class="action-button" id="clear-entry" type="button">Clear</button><button class="primary" id="save-entry" type="submit" disabled><span data-icon="check"></span> এন্ট্রি সেভ করুন</button></div>
+        </form>
+      </section>
+      <section class="panel daily-chart" id="daily-chart" aria-labelledby="daily-chart-title">
+        <header><h2 id="daily-chart-title">দিনের হিসাবের গ্রাফ</h2><p id="daily-chart-date"></p></header>
+        <div class="chart-series chart-sales">
+          <div><span id="chart-sales-label">দিনের মোট বিক্রি</span><strong id="total-sales">৳০</strong></div>
+          <meter id="chart-sales" min="0" max="1" value="0" aria-labelledby="chart-sales-label"></meter>
+        </div>
+        <div class="chart-series chart-payments">
+          <div><span id="chart-payments-label">দিনের মোট জমা</span><strong id="total-payments">৳০</strong></div>
+          <meter id="chart-payments" min="0" max="1" value="0" aria-labelledby="chart-payments-label"></meter>
+        </div>
+        <div class="chart-series chart-receivable">
+          <div><span id="chart-receivable-label">সমস্ত বাকি</span><strong id="total-receivable">৳০</strong></div>
+          <meter id="chart-receivable" min="0" max="1" value="0" aria-labelledby="chart-receivable-label"></meter>
+        </div>
+        <div class="chart-series chart-total-payments">
+          <div><span id="chart-total-payments-label">সব পাইকারের মোট জমা</span><strong id="total-all-payments">৳০</strong></div>
+          <meter id="chart-all-payments" min="0" max="1" value="0" aria-labelledby="chart-total-payments-label"></meter>
+        </div>
+        <div class="chart-difference" id="chart-difference" aria-live="polite">
+          <span id="chart-difference-label">বিক্রি ও জমার তফাত</span><strong id="chart-difference-percent">—</strong>
+        </div>
+      </section>
+      <section class="panel daily-chart" id="entry-ledger" aria-labelledby="entry-ledger-title" hidden>
+        <header><h2 id="entry-ledger-title"></h2></header>
+        <div id="entry-ledger-details" aria-live="polite"></div>
+      </section>
+    </div>
+    <section class="panel" id="dues" hidden>
+      <header class="panel-head">
+        <div class="dues-heading"><div><h2>বাকি তালিকা</h2><p id="dues-count"></p></div>
+          <button type="button" class="action-button" id="download-dues"><span data-icon="download"></span><span id="download-dues-label">আজকের বাকির PDF</span></button>
+        </div>
+        <div class="dues-toolbar">
+          <div class="entry-tabs dues-tabs" role="group" aria-label="বাকি দেখার ধরন">
+            <button type="button" data-dues-mode="today" aria-pressed="true"><span data-icon="calendar"></span>আজকের বাকি</button>
+            <button type="button" data-dues-mode="all" aria-pressed="false"><span data-icon="wallet"></span>সমস্ত বাকি</button>
+          </div>
+          <label class="minimum-box"><input id="minimum-due" inputmode="decimal" placeholder="১০০০" maxlength="14" aria-label="পাওনার সর্বনিম্ন পরিমাণ"><span>এর বেশি পাওনা (৳)</span></label>
+        </div>
+      </header>
+      <div class="dues-controls">
+        <label class="search-box"><span data-icon="search" aria-hidden="true"></span><input id="dues-search" type="search" aria-label="পাইকার খুঁজুন" placeholder="পাইকার বা বাজার খুঁজুন"></label>
+      </div>
+      <ul id="dues-rows" class="dues-list" aria-label="পাইকারের পাওনা"></ul>
+    </section>
+    <section class="panel history" id="history" hidden>
+      <header class="panel-head">
+        <div><h2>পাইকার খুঁজুন</h2><p>তারিখ ধরে মাছ বিক্রি ও জমার বিস্তারিত</p></div>
+        <label class="search-box"><span data-icon="search" aria-hidden="true"></span><input id="history-search" type="search" aria-label="পুরোনো হিসাব খুঁজুন" placeholder="পাইকার বা বাজার খুঁজুন"></label>
+      </header>
+      <div class="history-body">
+        <div id="history-buyers" class="history-buyers"></div>
+        <div class="history-detail">
+          <header class="history-toolbar" id="history-toolbar" hidden>
+            <button type="button" class="action-button" id="change-history-buyer"><span data-icon="back"></span>বাকি তালিকায় ফিরুন</button>
+            <div class="history-profile">
+              <h2 id="history-buyer-name"></h2>
+              <button type="button" class="action-button" data-allow="buyers corrections" id="edit-buyer" title="নাম ও ঠিকানা সংশোধন" aria-label="নাম ও ঠিকানা সংশোধন"><span data-icon="pencil"></span></button>
+            </div>
+            <div class="history-filter">
+              <div class="profile-actions">
+                <button type="button" class="action-button" data-allow="buyers corrections" id="add-phone" hidden><span data-icon="phone"></span>মোবাইল নম্বর যোগ করুন</button>
+                <a class="action-button" id="history-phone" hidden></a>
+                <button type="button" class="action-button" data-allow="buyers corrections" id="edit-opening"><span data-icon="wallet"></span>শুরুর বকেয়া</button>
+              </div>
+              <label for="history-day">তারিখ দিয়ে খুঁজুন <input type="date" id="history-day"></label>
+              <button type="button" class="text-button" id="clear-history-day" hidden>সাম্প্রতিক হিসাব</button>
+            </div>
+          </header>
+          <div id="history-detail" aria-live="polite"></div>
+          <button type="button" class="action-button danger-outline" data-allow="owner" id="delete-buyer" title="পাইকার মুছুন" aria-label="পাইকার মুছুন" hidden><span data-icon="trash"></span></button>
+        </div>
+      </div>
+    </section>
+    <div id="debts" hidden>
+      <section class="metrics" aria-label="দেনার সারসংক্ষেপ">
+        <article><span class="metric-icon amber" data-icon="wallet"></span><div><p id="debt-total-label">আজকের মোট দেনা</p><strong id="debt-total">৳০</strong></div></article>
+        <article><span class="metric-icon mint" data-icon="users"></span><div><p>সব পাইকারের মোট পাওনা</p><strong id="debt-receivable">৳০</strong></div></article>
+        <article><span class="metric-icon blue" data-icon="cash"></span><div><p>তফাত (পাওনা − দেনা)</p><strong id="debt-difference">৳০</strong></div></article>
+      </section>
+      <section class="panel">
+        <header class="panel-head">
+          <div><h2 id="debts-title">আজকের দেনা</h2><p id="debts-date"></p></div>
+          <div class="debt-actions">
+            <button type="button" class="action-button" id="debts-today" hidden><span data-icon="back"></span>আজকের দেনা</button>
+            <button type="button" class="primary" id="add-debt" data-allow="debts"><span data-icon="plus"></span>নতুন দেনা যোগ করুন</button>
+            <label class="date-box debt-date"><span class="sr-only">দেনার তারিখ</span><input id="debt-day" type="date"></label>
+          </div>
+        </header>
+        <ul id="debt-rows" class="dues-list" aria-label="দেনার তালিকা"></ul>
+      </section>
+    </div>
+  </main>
+  <main id="account-main" hidden>
+    <header class="page-head"><div><h1 id="account-title">আড়ৎ হিসাব</h1><p id="account-subtitle"></p></div><div class="account-actions" id="account-navigation" hidden><button class="action-button" id="back-to-ledger" type="button" hidden>খাতায় ফিরুন</button><button class="action-button" id="logout" type="button">লগআউট</button></div></header>
+    <p id="account-status" class="form-status" role="status" hidden></p>
+    <div id="account-content"></div>
+  </main>
+  <dialog id="debt-dialog" aria-labelledby="debt-dialog-title">
+    <form id="debt-form">
+      <h2 id="debt-dialog-title">নতুন দেনা যোগ করুন</h2>
+      <p class="field-note" id="debt-dialog-date"></p>
+      <label>পাওনাদারের নাম<input name="name" maxlength="100" required></label>
+      <label>দেনার পরিমাণ (৳)<input name="amount" inputmode="decimal" maxlength="14" placeholder="০.০০" required></label>
+      <label>নোট (ঐচ্ছিক)<textarea name="note" rows="3" maxlength="500" placeholder="দেনার বিষয়ে নোট লিখুন"></textarea></label>
+      <p id="debt-status" class="form-status error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" id="debt-cancel">বন্ধ করুন</button><button class="primary" type="submit">সেভ করুন</button></div>
+    </form>
+  </dialog>
+  <dialog id="debt-note-dialog" aria-labelledby="debt-note-title">
+    <h2 id="debt-note-title">দেনার নোট</h2>
+    <p class="field-note" id="debt-note-creditor"></p>
+    <p class="debt-note-text" id="debt-note-text"></p>
+    <form method="dialog" class="dialog-actions"><button type="submit" autofocus>বন্ধ করুন</button></form>
+  </dialog>
+  <dialog id="record-dialog" aria-labelledby="dialog-title">
+    <form id="record-form">
+      <h2 id="dialog-title"></h2>
+      <label id="record-name-field">পাইকারের নাম<input name="name" maxlength="100" required></label>
+      <label id="market-field">বাজারের নাম<input name="market" list="market-names" maxlength="100" autocomplete="off"></label>
+      <datalist id="market-names"></datalist>
+      <div id="record-opening-fields" data-allow="buyers corrections">
+        <label><span id="opening-label">শুরুর বকেয়া (৳)</span><input name="openingAmount" inputmode="decimal" placeholder="০.০০"></label>
+        <label id="opening-note-box" hidden>নোট (ঐচ্ছিক)<textarea name="openingNote" rows="3" maxlength="500" placeholder="এই টাকা কেন যোগ হলো লিখুন"></textarea></label>
+      </div>
+      <p id="dialog-status" class="form-status error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" id="dialog-cancel">বন্ধ করুন</button><button class="primary" type="submit">সেভ করুন</button></div>
+    </form>
+  </dialog>
+  <dialog id="update-dialog" aria-labelledby="update-title">
+    <form id="update-form">
+      <h2 id="update-title"></h2>
+      <p class="field-note" id="update-description"></p>
+      <div id="update-sale-fields">
+        <div class="field-pair">
+          <label>দর (৳/কেজি)<input name="rate" inputmode="decimal" autocomplete="off"></label>
+          <label>ওজন (কেজি)<input name="weight" inputmode="decimal" autocomplete="off"></label>
+        </div>
+        <div class="entry-total"><span>সংশোধিত মোট</span><strong id="update-preview">৳০</strong></div>
+      </div>
+      <label id="update-payment-field" hidden><span id="update-amount-label">জমার পরিমাণ (৳)</span><input name="amount" inputmode="decimal"></label>
+      <div id="update-buyer-fields" hidden>
+        <label>পাইকারের নাম<input name="name" maxlength="100" autocomplete="off"></label>
+        <label>বাজার বা ঠিকানা<input name="market" list="market-names" maxlength="100" autocomplete="off"></label>
+      </div>
+      <label id="update-phone-field">মোবাইল নম্বর<input name="phone" type="tel" autocomplete="tel" maxlength="25" placeholder="০১XXXXXXXXX"></label>
+      <p class="form-status error" id="update-status" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" id="update-cancel">বন্ধ করুন</button><button class="primary" type="submit">সেভ করুন</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <h2 id="delete-title"></h2>
+    <p id="delete-description" class="field-note"></p>
+    <p id="delete-status" class="form-status error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" id="delete-cancel" autofocus>No</button>
+      <button type="button" class="primary danger-fill" id="delete-submit">Yes</button>
+    </div>
+  </dialog>
+  <div id="success-toast" class="toast" role="status" hidden>
+    <span class="toast-icon" data-icon="check" aria-hidden="true"></span>
+    <span class="toast-copy"><strong id="toast-text"></strong><span id="toast-detail" hidden></span></span>
+  </div>
+</body>
+</html>

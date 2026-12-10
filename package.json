@@ -1,0 +1,11 @@
+{
+  "name": "fish-ledger",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo",
+    "preview": "node preview.js",
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,256 @@
+import { createServer } from 'node:http';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { isIP } from 'node:net';
+import { createLedger, InputError, today } from './ledger.js';
+import { AccessError } from './accounts.js';
+import { whatsappVerification } from './whatsapp.js';
+
+function seedDemo(ledger) {
+    if (ledger.shops().length) return;
+    const { id } = ledger.addShop({ name: 'নদী বাংলা আড়ৎ' });
+    const day = today();
+    const yesterday = new Date(Date.parse(day) - 86400000).toISOString().slice(0, 10);
+    const buyers = [
+      ['রুবেল', 'মাচ্চাবাজার', 1000], ['শুক্কুর', 'সানখিপাড়া', 3456],
+      ['আলামিন', 'সানখিপাড়া', 4567], ['শাহিনুর', 'সানখিপাড়া', 8756],
+      ['শামিম', 'সানখিপাড়া', 6704], ['আলামিন', 'পৌর মার্কেট', 690],
+    ];
+    const ids = buyers.map(([name, market, amount]) => {
+      const { id: buyerId } = ledger.addBuyer(id, { name, market });
+      ledger.addEntry(id, { buyerId, day: yesterday, kind: 'opening', amount });
+      return buyerId;
+    });
+    for (const [index, fish, weight, rate] of [
+      [0, 'ইলিশ', 10, 850], [0, 'রুই', 12.5, 280], [0, 'কাতলা', 8, 325], [0, 'চিংড়ি', 5, 640],
+      [1, 'পাঙাশ', 18, 180], [2, 'রুই', 15, 270], [3, 'কাতলা', 9, 300], [5, 'তেলাপিয়া', 20, 170],
+    ]) {
+      ledger.addEntry(id, { buyerId: ids[index], day, kind: 'sale', fish, weight, rate });
+    }
+    for (const [index, amount] of [[0, 10000], [1, 2000], [2, 3000], [5, 1500]]) {
+      ledger.addEntry(id, { buyerId: ids[index], day, kind: 'payment', amount });
+    }
+    ledger.addShop({ name: 'নতুন বাজার আড়ৎ' });
+}
+
+const assets = {
+  '/': ['index.html', 'text/html'],
+  '/style.css': ['style.css', 'text/css'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/workspace.js': ['workspace.js', 'text/javascript'],
+  '/ledger-values.js': ['ledger-values.js', 'text/javascript'],
+  '/demo.js': ['demo.js', 'text/javascript'],
+  '/offline.js': ['offline.js', 'text/javascript'],
+  '/sync-model.js': ['sync-model.js', 'text/javascript'],
+  '/sw.js': ['sw.js', 'text/javascript'],
+  '/dues-pdf.js': ['dues-pdf.js', 'text/javascript'],
+};
+const host = '127.0.0.1';
+
+function json(response, status, data) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(data));
+}
+
+async function readInput(request, limit = 16000) {
+  if (!(request.headers['content-type'] || '').startsWith('application/json')) throw new InputError('JSON প্রয়োজন।');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > limit) throw new InputError('এন্ট্রিটি অনেক বড়।');
+    chunks.push(chunk);
+  }
+  let input;
+  try { input = JSON.parse(Buffer.concat(chunks).toString()); } catch { throw new InputError('এন্ট্রি পড়া যায়নি।'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('সঠিক এন্ট্রি দিন।');
+  return input;
+}
+
+export function createLedgerServer({ ledger, demo = false, port, publicOrigin, trustProxy = false, delivery = whatsappVerification() }) {
+ const { accounts } = ledger;
+ const external = publicOrigin ? new URL(publicOrigin) : null;
+ if (external && (external.protocol !== 'https:' || external.origin !== publicOrigin || demo)) {
+   throw new Error('FISH_LEDGER_ORIGIN must be the HTTPS origin of the regular app.');
+ }
+ const cookieName = external ? '__Host-fish_session' : 'fish_session';
+ function setSession(response, value = '') {
+   response.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? 43200 : 0}${external ? '; Secure' : ''}`);
+ }
+ function sessionToken(request) {
+   return request.headers.cookie?.split(';').map((cookie) => cookie.trim()).find((cookie) => cookie.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+ }
+ function authorize(user, role) {
+   if (!user) throw new AccessError(401, 'হিসাব দেখতে লগইন করুন।');
+   if (role && user.role !== role) throw new AccessError(403, 'এই কাজের অনুমতি নেই।');
+ }
+ function requireWorkspaceAccess(workspace) {
+   if (!accounts.available(workspace)) throw new AccessError(403, 'আড়ৎ বা সাবস্ক্রিপশন সক্রিয় নেই।', 'workspace_unavailable');
+ }
+ function checkLedgerAccess(user, id, resource, method, input) {
+   authorize(user);
+   if (user.shopId !== id) throw new AccessError(404, 'আড়ৎটি পাওয়া যায়নি।');
+   requireWorkspaceAccess(accounts.workspace(id));
+   if (resource === 'entries' && input && !['sale', 'payment', ...(method === 'POST' ? ['opening'] : [])].includes(input.kind)) {
+     throw new InputError('লেনদেনের ধরন বাছুন।');
+   }
+   if (user.role === 'owner' || method === 'GET') return;
+   if (method === 'DELETE' && resource === 'buyers') throw new AccessError(403, 'শুধু মালিক পাইকার মুছতে পারবেন।');
+   const capabilities = user.permissions;
+   const needs = resource === 'entries' ? { opening: 'buyers', sale: 'sales', payment: 'payments' }[input?.kind] : resource;
+   if (!capabilities.includes(needs) || ((method !== 'POST' || input?.kind === 'opening' || input?.openingAmount) && !capabilities.includes('corrections'))) {
+     throw new AccessError(403, 'এই কাজের অনুমতি নেই।');
+   }
+ }
+ function changeLedger(shop, resource, id, method, input, offline = false) {
+   if (method === 'POST') {
+     if (resource === 'buyers' && !id) return ledger.addBuyer(shop, input);
+     if (resource === 'entries' && !id) return ledger.addEntry(shop, input);
+     if (resource === 'debts') return id ? ledger.payDebt(shop, id, input, offline ? input.offlineDay : undefined) : ledger.addDebt(shop, input);
+   }
+   if (method === 'PATCH' && id) {
+     if (resource === 'buyers') return input.kind === 'buyer' ? ledger.updateBuyer(shop, id, input) : ledger.setBuyerPhone(shop, id, input.phone);
+     if (resource === 'entries') return input.kind === 'payment' ? ledger.updatePayment(shop, id, input) : ledger.updateSale(shop, id, input);
+     if (resource === 'debts') return ledger.updateDebt(shop, id, input);
+   }
+   if (method === 'DELETE' && id) {
+     if (resource === 'buyers') return ledger.deleteBuyer(shop, id, input.confirmation);
+     if (resource === 'entries') return input.kind === 'payment' ? ledger.deletePayment(shop, id, input.confirmation) : ledger.deleteSale(shop, id, input.confirmation);
+     if (resource === 'debts') return ledger.deleteDebt(shop, id, input.confirmation);
+   }
+   throw new AccessError(404, 'পাতাটি পাওয়া যায়নি।');
+ }
+
+ return createServer(async (request, response) => {
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  try {
+    const currentPort = port || request.socket.localPort;
+    const allowedHosts = external ? [external.host] : [host + ':' + currentPort, 'localhost:' + currentPort];
+    if (!allowedHosts.includes(request.headers.host) ||
+        (request.headers.origin && request.headers.origin !== (external?.origin ?? 'http://' + request.headers.host))) {
+      return json(response, 403, { error: 'এই অনুরোধটি গ্রহণ করা যায়নি।' });
+    }
+    const url = new URL(request.url, 'http://' + host);
+    const get = request.method === 'GET';
+    const post = request.method === 'POST';
+    const patch = request.method === 'PATCH';
+    const remove = request.method === 'DELETE';
+    if (get && Object.hasOwn(assets, url.pathname)) {
+      const [file, type] = assets[url.pathname];
+      let content = readFileSync(new URL('./public/' + file, import.meta.url), 'utf8');
+      if (demo && file === 'index.html') content = content.replace('<html lang="bn">', '<html lang="bn" data-server-demo>');
+      response.writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-cache' });
+      return response.end(content);
+    }
+    const session = sessionToken(request);
+    if (!demo && url.pathname.startsWith('/api/auth/')) {
+      const forwardedIp = request.headers['x-real-ip'];
+      const ip = trustProxy && external && isIP(forwardedIp ?? '') ? forwardedIp : request.socket.remoteAddress;
+      if (get && url.pathname === '/api/auth/session') {
+        const user = accounts.session(session);
+        const workspace = user?.shopId ? accounts.workspace(user.shopId) : null;
+        return json(response, 200, { user, workspace, available: accounts.available(workspace) });
+      }
+      if (post && url.pathname === '/api/auth/logout') {
+        await readInput(request);
+        accounts.logout(session);
+        setSession(response);
+        return json(response, 200, {});
+      }
+      if (post && url.pathname === '/api/auth/otp') return json(response, 200, await accounts.requestOtp(await readInput(request), ip, delivery));
+      if (post && (url.pathname === '/api/auth/login' || url.pathname === '/api/auth/register')) {
+        const input = await readInput(request);
+        const newSession = url.pathname.endsWith('/login') ? await accounts.login(input, ip) : await accounts.register(input, ip, delivery);
+        accounts.logout(session);
+        setSession(response, newSession);
+        return json(response, 200, {});
+      }
+    }
+    const management = !demo && url.pathname.match(/^\/api\/(owner|super)\/(assistants|audit|workspaces|plans)(?:\/(\d+))?$/);
+    if (management) {
+      const input = get ? null : await readInput(request);
+      const user = accounts.session(session);
+      const [, role, section, recordId] = management;
+      authorize(user, role);
+      const id = Number(recordId);
+      if (role === 'owner') {
+        requireWorkspaceAccess(accounts.workspace(user.shopId));
+        if (get && section === 'audit' && !id) {
+          const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
+          if (!Number.isSafeInteger(before) || before <= 0) throw new InputError('সঠিক রেকর্ড বাছুন।');
+          return json(response, 200, accounts.auditLog(user.shopId, before));
+        }
+        if (section === 'assistants') {
+          if (get && !id) return json(response, 200, accounts.assistants(user.shopId));
+          if (post && !id) return json(response, 201, await accounts.addAssistant(user, input));
+          if (id && (patch || remove)) return json(response, 200, accounts.changeAssistant(user, id, input, remove));
+        }
+      } else {
+        if (get && section === 'workspaces' && !id) return json(response, 200, accounts.listWorkspaces());
+        if (patch && section === 'workspaces' && id) return json(response, 200, accounts.updateSubscription(user, id, input));
+        if (get && section === 'plans' && !id) return json(response, 200, accounts.plans());
+        if (section === 'plans' && ((post && !id) || (patch && id))) return json(response, 200, accounts.savePlan(user, id, input));
+      }
+    }
+    if (url.pathname === '/api/shops') {
+      if (demo && get) return json(response, 200, { shops: ledger.shops(), day: today(), demo });
+      if (get) {
+        const user = accounts.session(session);
+        authorize(user);
+        const workspace = accounts.workspace(user.shopId);
+        requireWorkspaceAccess(workspace);
+        return json(response, 200, { shops: [{ id: workspace.shop_id, name: workspace.business }], day: today(), demo });
+      }
+    }
+    const offline = !demo && url.pathname.match(/^\/api\/shops\/(\d+)\/offline$/);
+    if (offline && (get || post)) {
+      const shop = Number(offline[1]);
+      const operation = post ? await readInput(request, 2_000_000) : null;
+      const user = accounts.session(session);
+      checkLedgerAccess(user, shop, 'offline', 'GET');
+      if (get) return json(response, 200, ledger.offlineSnapshot(shop));
+      const { uuid, resource, id, method, fields, expected, accountId } = operation;
+      if (accountId !== user.id) throw new AccessError(403, 'এই অ্যাকাউন্টের অফলাইন এন্ট্রি নয়।');
+      if (typeof uuid !== 'string' || !/^[a-f0-9-]{36}$/.test(uuid) || !['buyers', 'entries', 'debts'].includes(resource) ||
+          !['POST', 'PATCH', 'DELETE'].includes(method) || (id !== null && (!Number.isSafeInteger(id) || id <= 0)) ||
+          !fields || typeof fields !== 'object' || Array.isArray(fields) || expected === undefined) throw new InputError('সঠিক অফলাইন এন্ট্রি দিন।');
+      checkLedgerAccess(user, shop, resource, method, fields);
+      return json(response, 200, ledger.offlineWrite(shop, user, operation, () => changeLedger(shop, resource, id, method, fields, true)));
+    }
+    const match = url.pathname.match(/^\/api\/shops\/(\d+)\/(dashboard|buyers|entries|history|debts)(?:\/(\d+))?$/);
+    if (match) {
+      const [, shop, resource, recordId] = match;
+      const id = Number(shop);
+      const input = post || patch || remove ? await readInput(request) : null;
+      const user = demo ? null : accounts.session(session);
+      if (!demo) checkLedgerAccess(user, id, resource, request.method, input);
+      else if (!ledger.shops().some((item) => item.id === id)) return json(response, 404, { error: 'আড়ৎটি পাওয়া যায়নি।' });
+      if (get && resource === 'dashboard' && !recordId) return json(response, 200, ledger.dashboard(id, url.searchParams.get('day')));
+      if (get && resource === 'history' && recordId) return json(response, 200, ledger.history(id, Number(recordId)));
+      if (input) return json(response, post ? 201 : 200, ledger.asUser(user, () => changeLedger(id, resource, Number(recordId), request.method, input)));
+    }
+    return json(response, 404, { error: 'পাতাটি পাওয়া যায়নি।' });
+  } catch (error) {
+    if (error instanceof AccessError) return json(response, error.status, { error: error.message, code: error.code });
+    if (error instanceof InputError) return json(response, 400, { error: error.message });
+    console.error(error.message);
+    return json(response, 500, { error: 'হিসাব পড়তে বা সেভ করতে সমস্যা হয়েছে।' });
+  }
+ });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const demo = process.argv.includes('--demo');
+  const port = Number(process.env.PORT || (demo ? 4173 : 4174));
+  const data = new URL('./data/', import.meta.url);
+  mkdirSync(data, { recursive: true });
+  const file = fileURLToPath(new URL(demo ? 'demo.sqlite' : 'ledger.sqlite', data));
+  const ledger = createLedger(demo ? file : process.env.FISH_LEDGER_DB || file);
+  if (demo) seedDemo(ledger);
+  const server = createLedgerServer({ ledger, demo, port, publicOrigin: process.env.FISH_LEDGER_ORIGIN,
+    trustProxy: process.env.FISH_LEDGER_TRUST_PROXY === '1' });
+  setInterval(() => ledger.accounts.cleanup(), 3600000).unref();
+  server.listen(port, host, () => console.log('Local: http://' + host + ':' + port));
+}
