@@ -5,10 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { createLedger, InputError } from './ledger.js';
 
 const file = resolve(process.env.FISH_LEDGER_DB ?? fileURLToPath(new URL('./data/ledger.sqlite', import.meta.url)));
-const [command, argument] = process.argv.slice(2);
+const mongo = process.argv[2] === '--mongo';
+const [command, argument] = process.argv.slice(mongo ? 3 : 2);
 
 async function manage() {
   if (command === 'backup') {
+    if (mongo) throw new InputError('MongoDB ব্যাকআপের জন্য MongoDB সার্ভারের ব্যাকআপ ব্যবস্থা ব্যবহার করুন।');
     if (!argument) throw new InputError('ব্যাকআপ ফাইলের পথ দিন।');
     const source = new DatabaseSync(file, { readOnly: true });
     try {
@@ -26,18 +28,24 @@ async function manage() {
   if (!['create-super', 'create-owner', 'attach-owner', 'list-shops'].includes(command)) {
     throw new InputError('create-super, create-owner, attach-owner, list-shops অথবা backup বাছুন।');
   }
-  if (command === 'create-super' || command === 'create-owner') mkdirSync(dirname(file), { recursive: true });
-  else {
-    const check = openSync(file, 'r');
-    closeSync(check);
+  let ledger;
+  if (mongo) {
+    const { openMongoBackend } = await import('./mongo-backend.js');
+    ledger = await openMongoBackend();
+  } else {
+    if (command === 'create-super' || command === 'create-owner') mkdirSync(dirname(file), { recursive: true });
+    else {
+      const check = openSync(file, 'r');
+      closeSync(check);
+    }
+    ledger = createLedger(file);
   }
-  const ledger = createLedger(file);
   try {
     if (command === 'list-shops') {
-      console.table(ledger.shops().map((shop) => {
-        const workspace = ledger.accounts.workspace(shop.id);
+      console.table(await Promise.all((await ledger.shops()).map(async (shop) => {
+        const workspace = await ledger.accounts.workspace(shop.id);
         return { id: shop.id, name: workspace?.business ?? shop.name, attached: Boolean(workspace) };
-      }));
+      })));
       return;
     }
     const id = command === 'attach-owner' ? Number(argument) : undefined;
@@ -47,7 +55,7 @@ async function manage() {
     if (command === 'create-owner') await ledger.accounts.provisionOwner(input);
     else await ledger.accounts.bootstrap(input, id);
     console.log('অ্যাকাউন্ট তৈরি হয়েছে।');
-  } finally { ledger.close(); }
+  } finally { await ledger.close(); }
 }
 
 try { await manage(); } catch (error) {

@@ -5,6 +5,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { MongoClient } from 'mongodb';
+import { createMongoBackend } from './mongo-backend.js';
+import { migrateMongo } from './migrate-mongo.js';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createLedger, today } from './ledger.js';
@@ -14,17 +17,37 @@ import { mutationVersion } from './public/sync-model.js';
 const password = 'fixture-password-only';
 const delivery = { send: async (mobile) => 'challenge-' + mobile, check: async (_id, code) => code === '123456' };
 
-test('verified workspace accounts enforce tenant, permissions, attribution and subscription access', async (t) => {
+const localMongo = process.env.FISH_LEDGER_MONGO_TEST_URI;
+
+async function verifyWorkspaceBackend(t, mongo = false) {
   const folder = await mkdtemp(join(tmpdir(), 'fish-ledger-test-'));
   const file = join(folder, 'test.sqlite');
-  const ledger = createLedger(file);
-  const server = createLedgerServer({ ledger, delivery });
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const sqlite = createLedger(file);
+  let client;
+  let db;
+  let server;
   t.after(async () => {
-    await new Promise((resolve) => server.close(resolve));
-    ledger.close();
+    if (server?.listening) await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+    if (mongo) await client?.close();
+    else sqlite.close();
     await rm(folder, { recursive: true, force: true });
   });
+  let ledger = sqlite;
+  if (mongo) {
+    try { await sqlite.accounts.bootstrap({ name: 'আমদানির অ্যাডমিন', mobile: '01900000009', password }); }
+    finally { sqlite.close(); }
+    assert.match(localMongo, /^mongodb:\/\/127\.0\.0\.1:\d+\/?$/);
+    client = new MongoClient(localMongo, { serverSelectionTimeoutMS: 5000 });
+    db = client.db('fish_ledger_accounts_test_' + randomUUID().replaceAll('-', ''));
+    await migrateMongo(file, { target: db });
+    ledger = await createMongoBackend(client, db);
+    await assert.rejects(ledger.accounts.bootstrap({ name: 'Duplicate', mobile: '01900000009', password }), /মোবাইল নম্বর/);
+  }
+  server = createLedgerServer({ ledger, delivery });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
   async function request(path, status, { cookie, method, body, originHeader } = {}) {
     const headers = {};
@@ -33,8 +56,8 @@ test('verified workspace accounts enforce tenant, permissions, attribution and s
     if (originHeader) headers.Origin = originHeader;
     const response = await fetch(origin + '/api/' + path, { method, headers, body: JSON.stringify(body) });
     const json = await response.json();
-    assert.equal(response.status, status, JSON.stringify(json));
-    return { json, session: response.headers.get('set-cookie')?.split(';')[0] };
+    if (status !== undefined) assert.equal(response.status, status, JSON.stringify(json));
+    return { json, status: response.status, session: response.headers.get('set-cookie')?.split(';')[0] };
   }
   const post = (path, status, body, cookie) => request(path, status, { cookie, body, method: 'POST' });
   const patch = (path, status, body, cookie) => request(path, status, { cookie, body, method: 'PATCH' });
@@ -43,9 +66,15 @@ test('verified workspace accounts enforce tenant, permissions, attribution and s
     const fields = { mobile, proprietor, business: 'একই আড়তের নাম', password };
     const { json } = await post('auth/otp', 200, { mobile });
     await post('auth/register', 400, { ...fields, challenge: json.challenge, code: '000000' });
-    const { session } = await post('auth/register', 200, { ...fields, challenge: json.challenge, code: '123456' });
+    const verified = { ...fields, challenge: json.challenge, code: '১২৩৪৫৬' };
+    if (mongo) {
+      const calls = await Promise.all([post('auth/register', undefined, verified), post('auth/register', undefined, verified)]);
+      assert.deepEqual(calls.map(({ status }) => status).sort(), [200, 400]);
+      return calls.find(({ status }) => status === 200).session;
+    }
+    const { session } = await post('auth/register', 200, verified);
     assert.ok(session);
-    await post('auth/register', 400, { ...fields, challenge: json.challenge, code: '123456' });
+    await post('auth/register', 400, verified);
     return session;
   }
   await get('shops', 401);
@@ -68,15 +97,29 @@ test('verified workspace accounts enforce tenant, permissions, attribution and s
 
   const baseAssistant = { password, permissions: ['payments'], name: 'সহকারী' };
   const { json: assistant } = await post('owner/assistants', 201, { ...baseAssistant, mobile: '01900000003' }, owner);
-  await post('owner/assistants', 201, { ...baseAssistant, mobile: '01900000004' }, owner);
-  const { session: secondAssistant } = await post('auth/login', 200, { mobile: '01900000004', password });
-  await post('owner/assistants', 400, { ...baseAssistant, mobile: '01900000005' }, owner);
+  let secondMobile = '01900000004';
+  let thirdMobile = '01900000005';
+  if (mongo) {
+    const calls = await Promise.all([secondMobile, thirdMobile].map((mobile) =>
+      post('owner/assistants', undefined, { ...baseAssistant, mobile }, owner)));
+    assert.deepEqual(calls.map(({ status }) => status).sort(), [201, 400]);
+    if (calls[0].status !== 201) [secondMobile, thirdMobile] = [thirdMobile, secondMobile];
+  } else await post('owner/assistants', 201, { ...baseAssistant, mobile: secondMobile }, owner);
+  const { session: secondAssistant } = await post('auth/login', 200, { mobile: secondMobile, password });
+  await post('owner/assistants', 400, { ...baseAssistant, mobile: thirdMobile }, owner);
   await patch('owner/assistants/' + assistant.id, 400, { active: false }, other);
   await post('auth/login', 401, { mobile: '01900000003', password: 'wrong-password' });
   const { session: assistantSession } = await post('auth/login', 200, { mobile: '01900000003', password });
   await get('owner/audit', 403, assistantSession);
   await post(root + 'entries', 403, { buyerId: buyer.id, day: today(), kind: 'sale', rate: '20', weight: '2' }, assistantSession);
-  await post(root + 'entries', 201, { buyerId: buyer.id, day: today(), kind: 'payment', amount: '100', receiverId: user.id }, assistantSession);
+  const deposit = { buyerId: buyer.id, day: today(), kind: 'payment', amount: '100', receiverId: user.id };
+  if (mongo) {
+    const operation = { accountId: assistant.id, uuid: randomUUID(), resource: 'entries', id: null, method: 'POST', fields: deposit, expected: null };
+    const retries = await Promise.all([post(root + 'offline', 200, operation, assistantSession),
+      post(root + 'offline', 200, operation, assistantSession)]);
+    assert.deepEqual(retries[0].json, retries[1].json);
+    await post(root + 'offline', 403, operation, owner);
+  } else await post(root + 'entries', 201, deposit, assistantSession);
   const payment = (await get(root + 'history/' + buyer.id, 200, owner)).find((item) => item.kind === 'payment');
   async function checkBuyerBalance(expected) {
     const dashboard = await get(root + 'dashboard?day=' + today(), 200, owner);
@@ -106,10 +149,10 @@ test('verified workspace accounts enforce tenant, permissions, attribution and s
   await patch('owner/assistants/' + assistant.id, 200, { active: false }, owner);
   await get(root + 'dashboard?day=' + today(), 401, assistantSession);
   await request('owner/assistants/' + assistant.id, 200, { cookie: owner, method: 'DELETE', body: {} });
-  await post('owner/assistants', 201, { ...baseAssistant, mobile: '01900000005' }, owner);
+  await post('owner/assistants', 201, { ...baseAssistant, mobile: thirdMobile }, owner);
   assert.equal((await get(root + 'history/' + buyer.id, 200, owner)).find((item) => item.id === payment.id).receiverName, 'সহকারী');
 
-  await ledger.accounts.bootstrap({ name: 'সুপার অ্যাডমিন', mobile: '01900000009', password });
+  if (!mongo) await ledger.accounts.bootstrap({ name: 'সুপার অ্যাডমিন', mobile: '01900000009', password });
   const { session: superSession } = await post('auth/login', 200, { mobile: '01900000009', password });
   await get(root + 'dashboard?day=' + today(), 404, superSession);
   const shops = await get('super/workspaces', 200, superSession);
@@ -127,7 +170,9 @@ test('verified workspace accounts enforce tenant, permissions, attribution and s
   assert.equal((await get('auth/session', 200, other)).available, true);
   await get('shops/' + otherId + '/dashboard?day=' + today(), 200, other);
   const renewal = { active: true, planId: plan.id, reference: 'fixture-renewal-1' };
-  const { json: renewed } = await patch('super/workspaces/' + user.shopId, 200, renewal, superSession);
+  const renew = () => patch('super/workspaces/' + user.shopId, 200, renewal, superSession);
+  const [{ json: renewed }, repeated] = mongo ? await Promise.all([renew(), renew()]) : [await renew()];
+  if (repeated) assert.deepEqual(repeated.json, renewed);
   assert.ok(renewed.expires > workspace.expires);
   assert.deepEqual((await patch('super/workspaces/' + user.shopId, 200, renewal, superSession)).json, renewed);
   await patch('super/workspaces/' + otherId, 400, renewal, superSession);
@@ -142,14 +187,23 @@ test('verified workspace accounts enforce tenant, permissions, attribution and s
   await request(root + 'entries/' + payment.id, 200, { cookie: owner, method: 'DELETE', body: { kind: 'payment', confirmation: 'confirm' } });
   await checkBuyerBalance(50000);
 
-  const fixture = new DatabaseSync(file);
-  fixture.prepare('UPDATE workspaces SET expires = ? WHERE shop_id = ?').run('2000-01-01', user.shopId);
-  fixture.close();
+  if (mongo) {
+    assert.equal(await db.collection('subscription_renewals').countDocuments({ reference: renewal.reference }), 1);
+    await db.collection('workspaces').updateOne({ _id: user.shopId }, { $set: { expires: '2000-01-01' } });
+  } else {
+    const fixture = new DatabaseSync(file);
+    fixture.prepare('UPDATE workspaces SET expires = ? WHERE shop_id = ?').run('2000-01-01', user.shopId);
+    fixture.close();
+  }
   await get(root + 'dashboard?day=' + today(), 403, owner);
   assert.equal((await get('auth/session', 200, owner)).available, false);
   await post('auth/logout', 200, {}, owner);
   assert.equal((await get('auth/session', 200, owner)).user, null);
-});
+}
+
+test('verified SQLite accounts enforce tenant, permissions, attribution and subscription access', (t) => verifyWorkspaceBackend(t));
+test('full MongoDB backend preserves registration, permissions, offline receipts and concurrent renewals',
+  { skip: !localMongo }, (t) => verifyWorkspaceBackend(t, true));
 
 test('attaches a legacy ledger without losing transactions and verifies an online backup', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'fish-ledger-migration-'));

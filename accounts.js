@@ -1,32 +1,8 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { name, mobileNumber, requireValue, today, units } from './public/ledger-values.js';
-
-const derive = promisify(scrypt);
-const scryptOptions = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
-const digest = (value) => createHash('sha256').update(value).digest('hex');
-const token = () => randomBytes(32).toString('base64url');
-const dayMs = 86400000;
-const afterDays = (day, days) => new Date(Date.parse(day) + days * dayMs).toISOString().slice(0, 10);
-const timestamp = () => new Date().toISOString();
-export const permissions = ['sales', 'payments', 'buyers', 'debts', 'corrections'];
-
-async function passwordHash(value) {
-  requireValue(typeof value === 'string' && value.length >= 12 && value.length <= 128,
-    'পাসওয়ার্ড ১২ থেকে ১২৮ অক্ষরের মধ্যে দিন।');
-  const salt = randomBytes(16).toString('hex');
-  return salt + ':' + (await derive(value, salt, 64, scryptOptions)).toString('hex');
-}
-
-async function checkPassword(value, hash) {
-  if (typeof value !== 'string' || value.length > 128) return false;
-  const [salt, expected] = (hash ?? '0'.repeat(32) + ':' + '0'.repeat(128)).split(':');
-  return timingSafeEqual(await derive(value, salt, 64, scryptOptions), Buffer.from(expected, 'hex')) && Boolean(hash);
-}
-
-export class AccessError extends Error {
-  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
-}
+import { AccessError, afterDays, assistantPermissions, available, checkPassword, digest, ownerFields, passwordHash,
+  profile, sessionMinutes, timestamp, token, validToken } from './account-model.js';
+export { AccessError, permissions } from './account-model.js';
 
 export function createAccounts(db) {
   db.exec(`
@@ -90,12 +66,8 @@ export function createAccounts(db) {
 
   const workspace = (id) => db.prepare(`SELECT w.*, p.name AS plan FROM workspaces w JOIN plans p ON p.id = w.plan_id
     WHERE w.shop_id = ?`).get(id);
-  const available = (shop) => Boolean(shop?.active && shop.expires >= today());
   const account = (mobile) => db.prepare('SELECT * FROM accounts WHERE mobile = ?').get(mobile);
   const accountById = (id) => db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
-  const profile = (row) => ({ id: row.id, name: row.name, mobile: row.mobile, role: row.role,
-    shopId: row.shop_id, active: Boolean(row.active), permissions: JSON.parse(row.permissions) });
-  const sessionMinutes = 12 * 60;
 
   function limit(key, max, minutes) {
     const now = Date.now();
@@ -115,7 +87,7 @@ export function createAccounts(db) {
   }
 
   function session(value) {
-    if (!value || !/^[A-Za-z0-9_-]{43}$/.test(value)) return null;
+    if (!validToken(value)) return null;
     const row = db.prepare(`SELECT a.* FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.digest = ? AND s.expires > ? AND a.active = 1 AND a.removed_at IS NULL`).get(digest(value), Date.now());
     return row ? profile(row) : null;
@@ -176,11 +148,6 @@ export function createAccounts(db) {
     return id;
   }
 
-  function ownerFields(input) {
-    return { business: name(input.business, 'আড়তের নাম'), proprietor: name(input.proprietor, 'প্রোপাইটরের নাম'),
-      owner: input.owner === undefined ? undefined : name(input.owner, 'মালিকের নাম'), mobile: mobileNumber(input.mobile) };
-  }
-
   async function register(input, ip, delivery) {
     limit('registration-ip:' + ip, 40, 15);
     const fields = ownerFields({ ...input, owner: undefined });
@@ -221,11 +188,6 @@ export function createAccounts(db) {
   function assistants(shop) {
     return db.prepare("SELECT * FROM accounts WHERE shop_id = ? AND role = 'assistant' AND removed_at IS NULL ORDER BY id")
       .all(shop).map(profile);
-  }
-
-  function assistantPermissions(input) {
-    requireValue(Array.isArray(input) && input.every((item) => permissions.includes(item)), 'সঠিক অনুমতি বাছুন।');
-    return [...new Set(input)];
   }
 
   async function addAssistant(user, input) {

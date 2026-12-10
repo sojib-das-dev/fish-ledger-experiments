@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { auditFields, offlineRequestHash } from './ledger-model.js';
 import { AccessError, createAccounts } from './accounts.js';
 import { mutationVersion } from './public/sync-model.js';
 import { requireValue, name, date, units, saleAmounts, mobileNumber, ledgerNote, today } from './public/ledger-values.js';
@@ -66,13 +66,7 @@ export function createLedger(file) {
     for (const [column, type] of [['receiver_id', 'INTEGER REFERENCES accounts(id)'], ['receiver_name', 'TEXT'], ['received_at', 'TEXT']]) {
       if (!entryColumns.has(column)) db.exec('ALTER TABLE entries ADD COLUMN ' + column + ' ' + type);
     }
-    const auditColumns = {
-      buyers: ['name', 'market', 'phone'],
-      debts: ['name', 'day', 'amount', 'note'],
-      debt_payments: ['debt_id', 'day', 'amount', 'paid_at', 'payer_id'],
-      entries: ['buyer_id', 'day', 'kind', 'amount', 'fish', 'grams', 'rate', 'note', 'receiver_id', 'receiver_name', 'received_at'],
-    };
-    for (const [table, columns] of Object.entries(auditColumns)) {
+    for (const [table, columns] of Object.entries(auditFields)) {
       const snapshot = (row) => 'json_object(' + columns.map((column) => "'" + column + "', " + row + '.' + column).join(', ') + ')';
       for (const [operation, row, before, after] of [
         ['insert', 'NEW', 'NULL', snapshot('NEW')], ['update', 'NEW', snapshot('OLD'), snapshot('NEW')],
@@ -318,7 +312,7 @@ export function createLedger(file) {
 
   function offlineWrite(shop, user, operation, write) {
     const { uuid, resource, id, method, fields, expected } = operation;
-    const hash = createHash('sha256').update(JSON.stringify([resource, id, method, fields, expected])).digest('hex');
+    const hash = offlineRequestHash(operation);
     return atomic(() => {
       const stored = db.prepare('SELECT request_hash, result FROM offline_operations WHERE shop_id = ? AND account_id = ? AND operation = ?')
         .get(shop, user.id, uuid);

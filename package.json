@@ -9,9 +9,12 @@
     "test": "node --test",
     "build:next": "node web/build.mjs",
     "preview:next": "node web/serve.mjs",
-    "preview:next:accounts": "node web/serve.mjs --accounts"
+    "preview:next:accounts": "node web/serve.mjs --accounts",
+    "migrate:mongo": "node migrate-mongo.js",
+    "start:mongo": "node server.js --mongo"
   },
   "dependencies": {
+    "mongodb": "7.10.0",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
