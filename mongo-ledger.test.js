@@ -1,5 +1,7 @@
 import { createMongoLedger } from './mongo-ledger-writes.js';
 import { createLedgerServer } from './server.js';
+import { openMongoBackend } from './mongo-backend.js';
+import { createVercelLedgerHandler } from './vercel-ledger.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -248,4 +250,74 @@ test('Mongo ledger HTTP writes match SQLite and commit offline retries exactly o
   assert.deepEqual(await restarted.offlineWrite(shop, user, sale, () => {
     throw new Error('receipt replay must not rerun the mutation');
   }), one);
+});
+
+test('Vercel validates the origin and route before opening MongoDB', async () => {
+  let opens = 0;
+  const domain = 'fish-ledger-preview.vercel.app';
+  const root = 'https://' + domain;
+  const handler = createVercelLedgerHandler({
+    env: { VERCEL_URL: domain },
+    async openBackend() {
+      opens += 1;
+      return { accounts: { session: () => null, available: () => false } };
+    },
+  });
+  assert.equal((await handler(new Request('https://unapproved.example/api/auth/session'))).status, 403);
+  assert.equal((await handler(new Request(root + '/api/auth/session', { headers: { Origin: 'https://unapproved.example' } }))).status, 403);
+  assert.equal((await handler(new Request(root + '/api/ledger?ledgerRoute=auth%2F..%2Fsession'))).status, 404);
+  assert.equal(opens, 0);
+  const paths = ['/api/auth/session', '/api/ledger?ledgerRoute=auth%2Fsession'];
+  const replies = await Promise.all(paths.map((path) => handler(new Request(root + path))));
+  assert.deepEqual(replies.map((reply) => reply.status), [200, 200]);
+  assert.equal(opens, 1, 'overlapping requests reuse the same backend');
+});
+
+test('Vercel routes secure login, dated queries and offline retries to MongoDB', { skip: !localMongo }, async (t) => {
+  const { file, shop, operation, result, user, snapshot } = await fixture(t);
+  assert.match(localMongo, /^mongodb:\/\/127\.0\.0\.1:\d+\/?$/);
+  const client = new MongoClient(localMongo, { serverSelectionTimeoutMS: 5000 });
+  const db = client.db('fish_ledger_vercel_' + randomUUID().replaceAll('-', ''));
+  let backend;
+  t.after(async () => {
+    await backend?.close();
+    await client.close();
+  });
+  await migrateMongo(file, { target: db });
+  const root = 'https://ledger-preview.example';
+  const handler = createVercelLedgerHandler({
+    env: { FISH_LEDGER_ORIGIN: root, FISH_LEDGER_MONGO_URI: localMongo, FISH_LEDGER_MONGO_DB: db.databaseName },
+    async openBackend(env) {
+      backend = await openMongoBackend(env);
+      return backend;
+    },
+  });
+  const login = await handler(new Request(root + '/api/ledger?ledgerRoute=auth%2Flogin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: root },
+    body: JSON.stringify({ mobile: '01900000001', password: 'fixture-password-only' }),
+  }));
+  assert.equal(login.status, 200);
+  const session = login.headers.get('set-cookie');
+  assert.match(session, /^__Host-fish_session=.+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=43200; Secure$/);
+  assert.equal(login.headers.get('cache-control'), 'no-store');
+  const headers = { Cookie: session.split(';')[0] };
+  const day = '2020-01-01';
+  const dated = await handler(new Request(root + '/api/ledger?ledgerRoute=shops%2F' + shop + '%2Fdashboard&day=' + day, { headers }));
+  assert.equal(dated.status, 200);
+  assert.deepEqual(await dated.json(), await backend.dashboard(shop, day));
+  const path = root + '/api/ledger?ledgerRoute=shops%2F' + shop + '%2Foffline';
+  const replay = async (mutation) => {
+    const reply = await handler(new Request(path, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Origin: root },
+      body: JSON.stringify({ ...mutation, accountId: user.id }),
+    }));
+    assert.equal(reply.status, 200);
+    return reply.json();
+  };
+  assert.deepEqual(await replay(operation), result, 'reuse the imported SQLite receipt');
+  const newOperation = { ...operation, uuid: randomUUID() };
+  const [one, two] = await Promise.all([replay(newOperation), replay(newOperation)]);
+  assert.deepEqual(one, two);
+  assert.equal((await backend.offlineSnapshot(shop)).entries.length, snapshot.entries.length + 1);
 });

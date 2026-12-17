@@ -23,6 +23,8 @@ function asDocument(row, table) {
     if (!Number.isSafeInteger(number)) throw new MigrationError('Unsafe integer found in ' + table + '.' + key + '.');
     return [key, number];
   }));
+  // Preserve the fingerprint of previous imports when no Google identity is linked.
+  if (table === 'accounts' && document.google_sub === null) delete document.google_sub;
   const identity = ledgerCollections[table].primary.map((field) => document[field]);
   if (identity.some((value) => value == null)) throw new MigrationError('Missing primary key in ' + table + '.');
   return { _id: identity.length === 1 ? identity[0] : JSON.stringify(identity), ...document };

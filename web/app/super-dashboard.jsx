@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccountForm, date, money, numbers, time } from './account-forms';
+import { AccountForm, Mobile, Password, date, money, numbers, time } from './account-forms';
 
 const states = { all: 'মোট আড়ৎ', active: 'সক্রিয়', expired: 'মেয়াদ শেষ', suspended: 'বন্ধ' };
 const workspaceState = (shop) => !shop.active ? 'suspended' : shop.available ? 'active' : 'expired';
@@ -61,6 +61,7 @@ export default function SuperDashboard({ data, api, refresh, run }) {
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('newest');
   const [adding, setAdding] = useState(false);
+  const [addingWorkspace, setAddingWorkspace] = useState(false);
   const nameInput = useRef(null);
   useEffect(() => { if (adding) nameInput.current?.focus(); }, [adding]);
   if (!data) return null;
@@ -80,6 +81,16 @@ export default function SuperDashboard({ data, api, refresh, run }) {
   if (sort === 'expiry') rows.sort((first, second) => first.expires.localeCompare(second.expires));
   const activePlans = plans.filter((plan) => plan.active);
 
+  function createWorkspace(fields) {
+    return run(async () => {
+      await api('super/workspaces', Object.fromEntries(fields));
+      setAddingWorkspace(false);
+      setFilter('all');
+      setSearch('');
+      await refresh();
+    }, { message: 'নতুন আড়ৎ ও Admin অ্যাকাউন্ট তৈরি হয়েছে।' });
+  }
+
   function renew(id, fields) {
     return run(async () => {
       await api('super/workspaces/' + id, { planId: fields.get('planId'), reference: fields.get('reference') }, 'PATCH');
@@ -88,7 +99,7 @@ export default function SuperDashboard({ data, api, refresh, run }) {
   }
 
   function changeAccess(id, active) {
-    if (!window.confirm(active ? 'এই আড়তের অ্যাকাউন্ট চালু করবেন?' : 'এই আড়তের মালিক ও সহকারীদের খাতার অ্যাক্সেস বন্ধ করবেন?')) return;
+    if (!window.confirm(active ? 'এই আড়তের অ্যাকাউন্ট চালু করবেন?' : 'এই আড়তের মালিক ও মডারেটরদের খাতার অ্যাক্সেস বন্ধ করবেন?')) return;
     return run(async () => {
       await api('super/workspaces/' + id, { active }, 'PATCH');
       await refresh();
@@ -126,6 +137,17 @@ export default function SuperDashboard({ data, api, refresh, run }) {
           </select></label>
         </div>
       </header>
+      <button className="action-button" type="button" onClick={() => setAddingWorkspace(!addingWorkspace)}>
+        {addingWorkspace ? 'ফর্ম বন্ধ করুন' : 'নতুন আড়ৎ যোগ করুন'}
+      </button>
+      {addingWorkspace && <AccountForm onAction={createWorkspace}>
+        {(saving) => <>
+          <label>আড়তের নাম<input name="business" maxLength={100} required /></label>
+          <label>প্রোপাইটরের নাম<input name="proprietor" maxLength={100} required /></label>
+          <Mobile /><Password />
+          <button className="primary" type="submit" disabled={saving}>আড়ৎ ও Admin তৈরি করুন</button>
+        </>}
+      </AccountForm>}
       <div id="admin-workspace-rows" key={JSON.stringify([filter, search, sort])}>
         {rows.length ? rows.map((shop) => <WorkspaceCard key={shop.shop_id} {...{ shop, plans: activePlans, revision, renew, changeAccess }} />) :
           <p className="empty">{workspaces.length ? 'এই ফিল্টারে কোনো আড়ৎ পাওয়া যায়নি।' : 'এখনো কোনো আড়ৎ রেজিস্ট্রেশন করেনি।'}</p>}

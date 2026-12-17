@@ -17,7 +17,11 @@ await Promise.all(assets.map((file) =>
   copyFile(new URL('../public/' + file, web), new URL(file, publicDir))));
 
 const build = spawnSync(process.execPath, [resolve('next/dist/bin/next'), 'build'],
-  { cwd: fileURLToPath(web), stdio: 'inherit' });
+  {
+    cwd: fileURLToPath(web),
+    stdio: 'inherit',
+    env: { ...process.env, FISH_LEDGER_NEXT_ACCOUNTS: process.argv.includes('--accounts') ? '1' : '0' },
+  });
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
 

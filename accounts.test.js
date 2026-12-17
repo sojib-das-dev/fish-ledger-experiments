@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,10 +12,35 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createLedger, today } from './ledger.js';
 import { createLedgerServer } from './server.js';
+import { googleSignIn } from './google-sign-in.js';
 import { mutationVersion } from './public/sync-model.js';
 
 const password = 'fixture-password-only';
-const delivery = { send: async (mobile) => 'challenge-' + mobile, check: async (_id, code) => code === '123456' };
+const clientId = 'fixture.apps.googleusercontent.com';
+const redirectUri = 'http://127.0.0.1/api/auth/google-callback';
+
+function googleFixture(pending) {
+  return googleSignIn({
+    FISH_LEDGER_GOOGLE_CLIENT_ID: clientId,
+    FISH_LEDGER_GOOGLE_CLIENT_SECRET: 'fixture-secret',
+    FISH_LEDGER_GOOGLE_REDIRECT_URI: redirectUri,
+  }, () => ({
+    generateAuthUrl(query) {
+      return 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams(query);
+    },
+    getToken({ code, codeVerifier }) {
+      const proof = pending.get(code);
+      assert.ok(proof, 'Google code can be exchanged once');
+      assert.equal(createHash('sha256').update(codeVerifier).digest('base64url'), proof.challenge);
+      pending.delete(code);
+      return { tokens: { id_token: JSON.stringify(proof.profile) } };
+    },
+    verifyIdToken({ idToken, audience }) {
+      assert.equal(audience, clientId);
+      return { getPayload: () => JSON.parse(idToken) };
+    },
+  }));
+}
 
 const localMongo = process.env.FISH_LEDGER_MONGO_TEST_URI;
 
@@ -46,7 +71,9 @@ async function verifyWorkspaceBackend(t, mongo = false) {
     ledger = await createMongoBackend(client, db);
     await assert.rejects(ledger.accounts.bootstrap({ name: 'Duplicate', mobile: '01900000009', password }), /মোবাইল নম্বর/);
   }
-  server = createLedgerServer({ ledger, delivery });
+  const googleExchange = new Map();
+  const google = googleFixture(googleExchange);
+  server = createLedgerServer({ ledger, google });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
   async function request(path, status, { cookie, method, body, originHeader } = {}) {
@@ -62,25 +89,56 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   const post = (path, status, body, cookie) => request(path, status, { cookie, body, method: 'POST' });
   const patch = (path, status, body, cookie) => request(path, status, { cookie, body, method: 'PATCH' });
   const get = async (path, status, cookie) => (await request(path, status, { cookie })).json;
-  async function register(mobile, proprietor) {
-    const fields = { mobile, proprietor, business: 'একই আড়তের নাম', password };
-    const { json } = await post('auth/otp', 200, { mobile });
-    await post('auth/register', 400, { ...fields, challenge: json.challenge, code: '000000' });
-    const verified = { ...fields, challenge: json.challenge, code: '১২৩৪৫৬' };
-    if (mongo) {
-      const calls = await Promise.all([post('auth/register', undefined, verified), post('auth/register', undefined, verified)]);
-      assert.deepEqual(calls.map(({ status }) => status).sort(), [200, 400]);
-      return calls.find(({ status }) => status === 200).session;
-    }
-    const { session } = await post('auth/register', 200, verified);
+  async function provision(mobile, proprietor) {
+    await ledger.accounts.provisionOwner({ mobile, proprietor, business: 'একই আড়তের নাম', password });
+    const { session } = await post('auth/login', 200, { mobile, password });
     assert.ok(session);
-    await post('auth/register', 400, verified);
     return session;
   }
+
+  async function googleFlow(subject, { cookie, wrongState = false, wrongNonce = false, tamper = false } = {}) {
+    const action = cookie ? 'google-link' : 'google';
+    const response = await fetch(origin + '/api/auth/' + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: '{}',
+    });
+    assert.equal(response.status, 200);
+    const target = new URL((await response.json()).url);
+    assert.equal(target.host, 'accounts.google.com');
+    assert.equal(target.searchParams.get('code_challenge_method'), 'S256');
+    const stateCookie = response.headers.get('set-cookie');
+    assert.match(stateCookie, /HttpOnly; SameSite=Lax; Max-Age=600/);
+    const code = randomUUID();
+    googleExchange.set(code, { challenge: target.searchParams.get('code_challenge'),
+      profile: { sub: subject, nonce: wrongNonce ? 'invalid-nonce' : target.searchParams.get('nonce') } });
+    const query = new URLSearchParams({ code, state: wrongState ? 'invalid-state' : target.searchParams.get('state') });
+    const flowCookie = stateCookie.split(';')[0];
+    const callback = await fetch(origin + '/api/auth/google-callback?' + query, {
+      redirect: 'manual', headers: { Cookie: tamper ? flowCookie + 'aaaa' : flowCookie },
+    });
+    assert.equal(callback.status, 303);
+    assert.ok(callback.headers.getSetCookie().some((value) => value.includes('Max-Age=0')));
+    googleExchange.delete(code);
+    return { location: callback.headers.get('location'),
+      session: callback.headers.getSetCookie().find((value) => value.startsWith('fish_session='))?.split(';')[0] };
+  }
   await get('shops', 401);
-  await request('auth/otp', 403, { method: 'POST', body: { mobile: '01900000001' }, originHeader: 'https://other.example' });
-  const owner = await register('01900000001', 'প্রথম মালিক');
-  const other = await register('01900000002', 'দ্বিতীয় মালিক');
+  await post('auth/otp', 404, { mobile: '01900000001' });
+  await post('auth/register', 404, {});
+  await request('auth/google', 403, { method: 'POST', body: {}, originHeader: 'https://other.example' });
+  await post('auth/google-link', 401, {});
+  const owner = await provision('01900000001', 'প্রথম মালিক');
+  const other = await provision('01900000002', 'দ্বিতীয় মালিক');
+  assert.equal((await googleFlow('owner-fixture-google')).location, '/?google=failed');
+  assert.equal((await googleFlow('owner-fixture-google', { cookie: owner, wrongState: true })).location, '/?google=failed');
+  assert.equal((await googleFlow('owner-fixture-google', { cookie: owner, wrongNonce: true })).location, '/?google=failed');
+  assert.equal((await googleFlow('owner-fixture-google', { cookie: owner, tamper: true })).location, '/?google=failed');
+  assert.equal((await googleFlow('owner-fixture-google', { cookie: owner })).location, '/?google=linked');
+  assert.equal((await googleFlow('owner-fixture-google', { cookie: other })).location, '/?google=failed');
+  const viaGoogle = await googleFlow('owner-fixture-google');
+  assert.equal(viaGoogle.location, '/?google=signed-in');
+  assert.equal((await get('auth/session', 200, viaGoogle.session)).user.mobile, '01900000001');
+  assert.equal((await get('auth/session', 200, viaGoogle.session)).user.googleLinked, true);
+  await get('super/workspaces', 403, viaGoogle.session);
   const { user, workspace } = await get('auth/session', 200, owner);
   const root = 'shops/' + user.shopId + '/';
   const otherId = (await get('auth/session', 200, other)).user.shopId;
@@ -157,6 +215,17 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   await get(root + 'dashboard?day=' + today(), 404, superSession);
   const shops = await get('super/workspaces', 200, superSession);
   assert.equal(shops.length, 2);
+  const fields = { business: 'নতুন গ্রাহকের আড়ৎ', proprietor: 'নতুন গ্রাহক', mobile: '01900000008', password };
+  await post('super/workspaces', 403, fields, owner);
+  const created = await post('super/workspaces', 201, fields, superSession);
+  const newAdmin = await post('auth/login', 200, fields);
+  const { user: createdUser } = await get('auth/session', 200, newAdmin.session);
+  assert.equal(createdUser.id, created.json.accountId);
+  assert.equal(createdUser.role, 'owner');
+  const superUser = (await get('auth/session', 200, superSession)).user;
+  assert.ok((await get('owner/audit', 200, newAdmin.session)).some((row) =>
+    row.action === 'provision' && row.actor_id === superUser.id));
+  assert.equal((await get('super/workspaces', 200, superSession)).length, 3);
   const { json: plan } = await post('super/plans', 200, { name: 'মাসিক', days: 30, price: '450', active: true }, superSession);
   await patch('super/workspaces/' + user.shopId, 200, { active: false }, superSession);
   assert.equal((await get(root + 'dashboard?day=' + today(), 403, owner)).code, 'workspace_unavailable');
@@ -202,7 +271,7 @@ async function verifyWorkspaceBackend(t, mongo = false) {
 }
 
 test('verified SQLite accounts enforce tenant, permissions, attribution and subscription access', (t) => verifyWorkspaceBackend(t));
-test('full MongoDB backend preserves registration, permissions, offline receipts and concurrent renewals',
+test('full MongoDB backend verifies Google sign-in, permissions, offline receipts and concurrent renewals',
   { skip: !localMongo }, (t) => verifyWorkspaceBackend(t, true));
 
 test('attaches a legacy ledger without losing transactions and verifies an online backup', async (t) => {
@@ -283,7 +352,7 @@ test('offline sync is isolated, retries are idempotent, and concurrent edits are
   const { id: shop } = ledger.addShop({ name: 'নমুনা আড়ৎ' });
   const accountId = await ledger.accounts.bootstrap({ business: 'নমুনা আড়ৎ', proprietor: 'মালিক', mobile: '01900000001', password }, shop);
   const { id: buyerId } = ledger.addBuyer(shop, { name: 'পরীক্ষার পাইকার', market: 'বাজার' });
-  const server = createLedgerServer({ ledger, delivery });
+  const server = createLedgerServer({ ledger, google: null });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); ledger.close(); });
   const base = 'http://127.0.0.1:' + server.address().port + '/api/';

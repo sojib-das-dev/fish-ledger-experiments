@@ -6,7 +6,7 @@ const permissions = {
 };
 const labels = { insert: 'যোগ', update: 'সংশোধন', delete: 'মুছেছেন', create: 'তৈরি', remove: 'অ্যাকাউন্ট সরিয়েছেন',
   register: 'রেজিস্ট্রেশন', attach: 'পুরোনো খাতা যুক্ত', buyers: 'পাইকার', entries: 'লেনদেন', debts: 'দেনা',
-  workspace: 'আড়ৎ', subscription: 'সাবস্ক্রিপশন', assistant: 'সহকারী', plan: 'প্ল্যান',
+  workspace: 'আড়ৎ', subscription: 'সাবস্ক্রিপশন', assistant: 'মডারেটর', plan: 'প্ল্যান',
   account: 'অ্যাকাউন্ট', login: 'লগইন', logout: 'লগআউট', debt_payments: 'দেনা পরিশোধ' };
 
 function Icon({ remove = false }) {
@@ -65,7 +65,7 @@ export default function OwnerDashboard({ session, data, api, run, refresh, appen
   }
 
   function removeAssistant(id) {
-    if (window.confirm('এই সহকারীর অ্যাকাউন্ট সরাবেন?')) {
+    if (window.confirm('এই মডারেটরর অ্যাকাউন্ট সরাবেন?')) {
       return run(async () => {
         await api('owner/assistants/' + id, {}, 'DELETE');
         await refresh();
@@ -76,7 +76,7 @@ export default function OwnerDashboard({ session, data, api, run, refresh, appen
   return <>
     <Subscription workspace={session.workspace} available={session.available} />
     {data && <Fragment key={data.revision}>
-      <section className="panel account-panel"><h2>সহকারী ({numbers.format(data.assistants.length)}/২)</h2>
+      <section className="panel account-panel"><h2>মডারেটর ({numbers.format(data.assistants.length)}/২)</h2>
         {data.assistants.map((assistant) => <details className="account-record" key={assistant.id}>
           <summary><Icon />{assistant.name} · {assistant.mobile} · {assistant.active ? 'সক্রিয়' : 'বন্ধ'}</summary>
           <AccountForm onAction={(fields) => saveAssistant(fields, assistant.id)}>
@@ -85,18 +85,18 @@ export default function OwnerDashboard({ session, data, api, run, refresh, appen
               <label className="account-check"><input name="active" type="checkbox" defaultChecked={Boolean(assistant.active)} /> সক্রিয়</label>
               <div className="account-actions">
                 <button className="primary" type="submit" disabled={saving}>সেভ করুন</button>
-                <button className="action-button danger-outline" type="button" title="সহকারী সরান" aria-label="সহকারী সরান"
+                <button className="action-button danger-outline" type="button" title="মডারেটর সরান" aria-label="মডারেটর সরান"
                   disabled={saving} onClick={() => removeAssistant(assistant.id)}><Icon remove /></button>
               </div>
             </>}
           </AccountForm>
         </details>)}
-        {data.assistants.length < 2 && <details className="account-record"><summary>নতুন সহকারী</summary>
+        {data.assistants.length < 2 && <details className="account-record"><summary>নতুন মডারেটর</summary>
           <AccountForm onAction={saveAssistant}>
             {(saving) => <>
               <label>নাম<input name="name" maxLength={100} required /></label><Mobile /><Password />
               <PermissionFields values={['sales', 'payments']} />
-              <button className="primary" type="submit" disabled={saving}>সহকারী যোগ করুন</button>
+              <button className="primary" type="submit" disabled={saving}>মডারেটর যোগ করুন</button>
             </>}
           </AccountForm>
         </details>}

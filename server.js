@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { isIP } from 'node:net';
 import { createLedger, InputError, today } from './ledger.js';
 import { AccessError } from './accounts.js';
-import { whatsappVerification } from './whatsapp.js';
+import { googleSignIn } from './google-sign-in.js';
 
 function seedDemo(ledger) {
     if (ledger.shops().length) return;
@@ -50,7 +50,7 @@ const host = '127.0.0.1';
 
 function json(response, status, data) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  response.end(JSON.stringify(data));
+  return response.end(JSON.stringify(data));
 }
 
 async function readInput(request, limit = 16000) {
@@ -68,15 +68,16 @@ async function readInput(request, limit = 16000) {
   return input;
 }
 
-export function createLedgerServer({ ledger, workspaceLedger = ledger, demo = false, port, publicOrigin, trustProxy = false, delivery = whatsappVerification() }) {
+export function createLedgerRequestListener({ ledger, workspaceLedger = ledger, demo = false, port, publicOrigin, trustProxy = false, google = googleSignIn() }) {
  const { accounts } = ledger;
  const external = publicOrigin ? new URL(publicOrigin) : null;
  if (external && (external.protocol !== 'https:' || external.origin !== publicOrigin || demo)) {
    throw new Error('FISH_LEDGER_ORIGIN must be the HTTPS origin of the regular app.');
  }
  const cookieName = external ? '__Host-fish_session' : 'fish_session';
- function setSession(response, value = '') {
-   response.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? 43200 : 0}${external ? '; Secure' : ''}`);
+ function setSession(response, value = '', additionalCookie) {
+   const cookie = `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? 43200 : 0}${external ? '; Secure' : ''}`;
+   response.setHeader('Set-Cookie', additionalCookie ? [cookie, additionalCookie] : cookie);
  }
  function sessionToken(request) {
    return request.headers.cookie?.split(';').map((cookie) => cookie.trim()).find((cookie) => cookie.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
@@ -122,7 +123,7 @@ export function createLedgerServer({ ledger, workspaceLedger = ledger, demo = fa
    throw new AccessError(404, 'পাতাটি পাওয়া যায়নি।');
  }
 
- return createServer(async (request, response) => {
+ return async (request, response) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
@@ -146,12 +147,13 @@ export function createLedgerServer({ ledger, workspaceLedger = ledger, demo = fa
     }
     const session = sessionToken(request);
     if (!demo && url.pathname.startsWith('/api/auth/')) {
+      const googleEnabled = Boolean(google?.acceptsOrigin(external?.origin ?? 'http://' + request.headers.host));
       const forwardedIp = request.headers['x-real-ip'];
       const ip = trustProxy && external && isIP(forwardedIp ?? '') ? forwardedIp : request.socket.remoteAddress;
       if (get && url.pathname === '/api/auth/session') {
         const user = await accounts.session(session);
         const workspace = user?.shopId ? await accounts.workspace(user.shopId) : null;
-        return json(response, 200, { user, workspace, available: accounts.available(workspace) });
+        return json(response, 200, { user, workspace, available: accounts.available(workspace), googleEnabled });
       }
       if (post && url.pathname === '/api/auth/logout') {
         await readInput(request);
@@ -159,10 +161,35 @@ export function createLedgerServer({ ledger, workspaceLedger = ledger, demo = fa
         setSession(response);
         return json(response, 200, {});
       }
-      if (post && url.pathname === '/api/auth/otp') return json(response, 200, await accounts.requestOtp(await readInput(request), ip, delivery));
-      if (post && (url.pathname === '/api/auth/login' || url.pathname === '/api/auth/register')) {
-        const input = await readInput(request);
-        const newSession = url.pathname.endsWith('/login') ? await accounts.login(input, ip) : await accounts.register(input, ip, delivery);
+      if (googleEnabled && post && ['/api/auth/google', '/api/auth/google-link'].includes(url.pathname)) {
+        await readInput(request);
+        const linking = url.pathname.endsWith('-link');
+        if (linking) authorize(await accounts.session(session));
+        const flow = google.start(linking ? session : undefined);
+        response.setHeader('Set-Cookie', flow.cookie);
+        return json(response, 200, { url: flow.url });
+      }
+      if (googleEnabled && get && url.pathname === '/api/auth/google-callback') {
+        const expiredCookie = google.clearCookie();
+        response.setHeader('Set-Cookie', expiredCookie);
+        let result = 'failed';
+        try {
+          const { subject, linkSession } = await google.finish(url.searchParams, request.headers.cookie);
+          if (linkSession) {
+            await accounts.linkGoogle(linkSession, subject);
+            result = 'linked';
+          } else {
+            setSession(response, await accounts.loginGoogle(subject), expiredCookie);
+            result = 'signed-in';
+          }
+        } catch (error) {
+          if (!(error instanceof AccessError || error instanceof InputError)) console.error('Google sign-in failed', error.name);
+        }
+        response.writeHead(303, { Location: '/?google=' + result, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        return response.end();
+      }
+      if (post && url.pathname === '/api/auth/login') {
+        const newSession = await accounts.login(await readInput(request), ip);
         await accounts.logout(session);
         setSession(response, newSession);
         return json(response, 200, {});
@@ -189,6 +216,10 @@ export function createLedgerServer({ ledger, workspaceLedger = ledger, demo = fa
         }
       } else {
         if (get && section === 'workspaces' && !id) return json(response, 200, await accounts.listWorkspaces());
+        if (post && section === 'workspaces' && !recordId) {
+          const accountId = await accounts.provisionOwner(input, user.id);
+          return json(response, 201, { accountId });
+        }
         if (patch && section === 'workspaces' && id) return json(response, 200, await accounts.updateSubscription(user, id, input));
         if (get && section === 'plans' && !id) return json(response, 200, await accounts.plans());
         if (section === 'plans' && ((post && !id) || (patch && id))) return json(response, 200, await accounts.savePlan(user, id, input));
@@ -238,7 +269,11 @@ export function createLedgerServer({ ledger, workspaceLedger = ledger, demo = fa
     console.error('Ledger request failed', error.name);
     return json(response, 500, { error: 'হিসাব পড়তে বা সেভ করতে সমস্যা হয়েছে।' });
   }
- });
+ };
+}
+
+export function createLedgerServer(options) {
+  return createServer(createLedgerRequestListener(options));
 }
 
 async function start() {

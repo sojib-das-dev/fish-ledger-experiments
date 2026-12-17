@@ -11,7 +11,7 @@ export const timestamp = () => new Date().toISOString();
 export const permissions = ['sales', 'payments', 'buyers', 'debts', 'corrections'];
 export const available = (shop) => Boolean(shop?.active && shop.expires >= today());
 export const profile = (row) => ({ id: row.id, name: row.name, mobile: row.mobile, role: row.role,
-  shopId: row.shop_id, active: Boolean(row.active), permissions: JSON.parse(row.permissions) });
+  shopId: row.shop_id, active: Boolean(row.active), permissions: JSON.parse(row.permissions), googleLinked: Boolean(row.google_sub) });
 export const sessionMinutes = 12 * 60;
 export const validToken = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 

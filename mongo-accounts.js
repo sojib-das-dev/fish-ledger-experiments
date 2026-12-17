@@ -14,6 +14,9 @@ export async function createMongoAccounts(client, db) {
   await db.collection('sessions').createIndex({ account_id: 1 });
 
   const accounts = db.collection('accounts');
+  await accounts.createIndex({ google_sub: 1 }, {
+    unique: true, partialFilterExpression: { google_sub: { $type: 'string' } },
+  });
   const sessions = db.collection('sessions');
   const challenges = db.collection('verification_challenges');
   const limits = db.collection('access_limits');
@@ -106,6 +109,27 @@ export async function createMongoAccounts(client, db) {
     });
   }
 
+  async function linkGoogle(sessionToken, subject) {
+    await change(async (session) => {
+      const user = await getSession(sessionToken, session);
+      if (!user) throw new AccessError(401, 'আবার লগইন করে Google অ্যাকাউন্ট যুক্ত করুন।');
+      const linked = await accounts.findOne({ google_sub: subject }, { session });
+      const row = await accountById(user.id, session);
+      requireValue((!linked || linked.id === user.id) && (!row.google_sub || row.google_sub === subject),
+        'এই Google অ্যাকাউন্ট যুক্ত করা যায়নি।');
+      await accounts.updateOne({ _id: user.id }, { $set: { google_sub: subject } }, { session });
+    });
+  }
+
+  async function loginGoogle(subject) {
+    return change(async (session) => {
+      const row = await accounts.findOne({ google_sub: subject, active: 1, removed_at: null }, { session });
+      if (!row) throw new AccessError(401, 'এই Google অ্যাকাউন্ট দিয়ে লগইন করা যায়নি।');
+      if (row.shop_id) await audit(session, row.shop_id, row.id, 'login', 'account', row.id);
+      return createSession(row.id, session);
+    });
+  }
+
   async function requestOtp(input, ip, delivery) {
     await limit('otp-ip:' + ip, 15, 60);
     const phone = mobileNumber(input.mobile);
@@ -123,7 +147,7 @@ export async function createMongoAccounts(client, db) {
     permissions: '[]', active: 1, removed_at: null, ...fields,
   }, session);
 
-  async function addOwner(input, hash, session, legacyId, action = 'register') {
+  async function addOwner(input, hash, session, legacyId, action = 'register', actorId = null) {
     requireValue(!await account(input.mobile, session), 'এই মোবাইল নম্বরে আগে থেকেই একটি অ্যাকাউন্ট আছে।');
     const shop = legacyId ?? (await insertMongoRecord(db, 'shops', { name: 'workspace-' + randomUUID() }, session)).id;
     requireValue(!await workspace(shop, session) && await db.collection('shops').findOne({ _id: shop }, { session }),
@@ -135,7 +159,7 @@ export async function createMongoAccounts(client, db) {
       active: 1, plan_id: 1, starts: day, expires: afterDays(day, trial.days - 1), created_at: timestamp() }, { session });
     const { id } = await newAccount(session, { shop_id: shop, name: input.owner ?? input.proprietor,
       mobile: input.mobile, password_hash: hash, role: 'owner' });
-    await audit(session, shop, action === 'provision' ? null : id, action, 'workspace', shop, null, await workspace(shop, session));
+    await audit(session, shop, action === 'provision' ? actorId : id, action, 'workspace', shop, null, await workspace(shop, session));
     return id;
   }
 
@@ -171,10 +195,10 @@ export async function createMongoAccounts(client, db) {
     });
   }
 
-  async function provisionOwner(input) {
+  async function provisionOwner(input, actorId) {
     const fields = ownerFields(input);
     const hash = await passwordHash(input.password);
-    return change((session) => addOwner(fields, hash, session, undefined, 'provision'));
+    return change((session) => addOwner(fields, hash, session, undefined, 'provision', actorId));
   }
 
   const assistantFilter = (shop) => ({ shop_id: shop, role: 'assistant', removed_at: null });
@@ -184,12 +208,12 @@ export async function createMongoAccounts(client, db) {
 
   async function addAssistant(user, input) {
     const mobile = mobileNumber(input.mobile);
-    const label = name(input.name, 'সহকারীর নাম');
+    const label = name(input.name, 'মডারেটরর নাম');
     const rules = assistantPermissions(input.permissions);
     const hash = await passwordHash(input.password);
     return change(async (session) => {
       requireValue(available(await workspace(user.shopId, session)), 'আড়তের সাবস্ক্রিপশন সক্রিয় করুন।');
-      requireValue(await accounts.countDocuments(assistantFilter(user.shopId), { session }) < 2, 'সর্বোচ্চ দুইজন সহকারী রাখা যাবে।');
+      requireValue(await accounts.countDocuments(assistantFilter(user.shopId), { session }) < 2, 'সর্বোচ্চ দুইজন মডারেটর রাখা যাবে।');
       requireValue(!await account(mobile, session), 'এই মোবাইল নম্বরে একটি অ্যাকাউন্ট আছে।');
       const saved = await newAccount(session, { shop_id: user.shopId, name: label, mobile, password_hash: hash,
         role: 'assistant', permissions: JSON.stringify(rules) });
@@ -205,7 +229,7 @@ export async function createMongoAccounts(client, db) {
       }
       const filter = { _id: id, ...assistantFilter(user.shopId) };
       const row = await accounts.findOne(filter, { session });
-      requireValue(row, 'সহকারী পাওয়া যায়নি।');
+      requireValue(row, 'মডারেটর পাওয়া যায়নি।');
       requireValue(remove || typeof input.active === 'boolean', 'অ্যাকাউন্টের অবস্থা বাছুন।');
       const rules = input.permissions === undefined ? row.permissions : JSON.stringify(assistantPermissions(input.permissions));
       const changes = { active: Number(!remove && input.active), removed_at: remove ? timestamp() : null, permissions: rules };
@@ -287,6 +311,6 @@ export async function createMongoAccounts(client, db) {
     for (const table of authTables) await db.collection(table).deleteMany({ expires });
   }
 
-  return { workspace, available, session: getSession, logout, login, requestOtp, register, bootstrap, provisionOwner, assistants,
+  return { workspace, available, session: getSession, logout, login, linkGoogle, loginGoogle, requestOtp, register, bootstrap, provisionOwner, assistants,
     addAssistant, changeAssistant, plans, savePlan, listWorkspaces, updateSubscription, auditLog, cleanup };
 }

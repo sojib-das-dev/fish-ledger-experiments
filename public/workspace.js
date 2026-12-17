@@ -6,7 +6,7 @@ const permissionNames = {
 };
 const labels = { insert: 'যোগ', update: 'সংশোধন', delete: 'মুছেছেন', create: 'তৈরি', remove: 'অ্যাকাউন্ট সরিয়েছেন',
   register: 'রেজিস্ট্রেশন', attach: 'পুরোনো খাতা যুক্ত', buyers: 'পাইকার', entries: 'লেনদেন', debts: 'দেনা',
-  workspace: 'আড়ৎ', subscription: 'সাবস্ক্রিপশন', assistant: 'সহকারী', plan: 'প্ল্যান',
+  workspace: 'আড়ৎ', subscription: 'সাবস্ক্রিপশন', assistant: 'মডারেটর', plan: 'প্ল্যান',
   account: 'অ্যাকাউন্ট', login: 'লগইন', logout: 'লগআউট', debt_payments: 'দেনা পরিশোধ' };
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (character) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -44,22 +44,16 @@ const mobileInput = '<label>মোবাইল নম্বর<input name="mobil
 const passwordInput = (current) => '<label>পাসওয়ার্ড<input name="password" type="password" autocomplete="' +
   (current ? 'current-password' : 'new-password') + '" maxlength="128"' + (current ? '' : ' minlength="12"') + ' required></label>';
 
-function showAuth() {
+function googleForm(link = false) {
+  return '<form data-action="' + (link ? 'google-link' : 'google') + '"><button class="action-button" type="submit">' +
+    (link ? 'Google অ্যাকাউন্ট যুক্ত করুন' : 'Sign in with Google') + '</button></form>';
+}
+
+function showAuth(googleEnabled = false) {
   showAccount('আড়ৎ হিসাব', 'নিজের আড়তের খাতা খুলুন');
   content.innerHTML = `<section class="panel account-panel auth-panel">
-    <div class="entry-tabs" role="group" aria-label="অ্যাকাউন্ট">
-      <button type="button" data-auth-tab="login" aria-pressed="true">লগইন</button>
-      <button type="button" data-auth-tab="register" aria-pressed="false">রেজিস্ট্রেশন</button>
-    </div>
     <form data-action="login">${mobileInput}${passwordInput(true)}<button class="primary" type="submit">লগইন করুন</button></form>
-    <form data-action="register" hidden>
-      <label>আড়তের নাম<input name="business" maxlength="100" autocomplete="organization" required></label>
-      <label>প্রোপাইটরের নাম<input name="proprietor" maxlength="100" autocomplete="name" required></label>
-      ${mobileInput}${passwordInput(false)}
-      <button class="action-button" type="button" data-otp>WhatsApp OTP পাঠান</button>
-      <label>WhatsApp OTP<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></label>
-      <button class="primary" type="submit" disabled>আড়ৎ খুলুন</button>
-    </form></section>`;
+    ${googleEnabled ? googleForm() : '<button class="action-button" type="button" disabled>Sign in with Google</button>'}</section>`;
 }
 
 function permissionFields(values = []) {
@@ -125,10 +119,20 @@ export async function initWorkspace(api) {
     showAuth();
     report(error.message, true);
   }
-  const { user, available } = session ?? {};
+  const { user, available, googleEnabled } = session ?? {};
+  const role = user?.role === 'owner' ? 'Admin' : 'Moderator';
+  const url = new URL(location.href);
+  const googleResult = url.searchParams.get('google');
+  if (googleResult) {
+    url.searchParams.delete('google');
+    history.replaceState(history.state, '', url);
+  }
+  function reportGoogle() {
+    if (googleResult === 'linked') report('Google অ্যাকাউন্ট যুক্ত হয়েছে।');
+    if (googleResult === 'failed') report('Google দিয়ে এগোনো যায়নি। আগে মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করে Google অ্যাকাউন্ট যুক্ত করুন।', true);
+  }
   let { workspace } = session ?? {};
   let checkingSession = false;
-  let challenge = '';
   let adminWorkspaces = [];
   let adminPlans = [];
   const adminView = { tab: 'workspaces', filter: 'all', search: '', sort: 'newest' };
@@ -169,19 +173,26 @@ export async function initWorkspace(api) {
     }
   }
 
+  function showGoogleLink() {
+    if (!googleEnabled) return;
+    content.insertAdjacentHTML('afterbegin', '<section class="panel account-panel"><h2>Google সাইন ইন</h2>' +
+      (user.googleLinked ? '<p class="field-note">Google অ্যাকাউন্ট যুক্ত আছে।</p>' : googleForm(true)) + '</section>');
+  }
+
   async function ownerScreen() {
-    showAccount(workspace.business, user.name);
+    showAccount(workspace.business, user.name + ' · ' + role);
     content.innerHTML = subscription(workspace, available);
+    showGoogleLink();
     if (!available || user.role !== 'owner') return;
     const [assistants, audit] = await Promise.all([api('owner/assistants'), api('owner/audit')]);
-    content.insertAdjacentHTML('beforeend', `<section class="panel account-panel"><h2>সহকারী (${numbers.format(assistants.length)}/২)</h2>
+    content.insertAdjacentHTML('beforeend', `<section class="panel account-panel"><h2>মডারেটর (${numbers.format(assistants.length)}/২)</h2>
       ${assistants.map((assistant) => `<details class="account-record"><summary>${pencil}${escape(assistant.name)} · ${escape(assistant.mobile)} · ${assistant.active ? 'সক্রিয়' : 'বন্ধ'}</summary>
         <form data-action="assistant-update" data-id="${assistant.id}">${permissionFields(assistant.permissions)}
           <label class="account-check"><input name="active" type="checkbox" ${assistant.active ? 'checked' : ''}> সক্রিয়</label>
-          <div class="account-actions"><button class="primary" type="submit">সেভ করুন</button><button class="action-button danger-outline" type="button" data-remove="${assistant.id}" title="সহকারী সরান" aria-label="সহকারী সরান">${trash}</button></div>
+          <div class="account-actions"><button class="primary" type="submit">সেভ করুন</button><button class="action-button danger-outline" type="button" data-remove="${assistant.id}" title="মডারেটর সরান" aria-label="মডারেটর সরান">${trash}</button></div>
         </form></details>`).join('')}
-      ${assistants.length < 2 ? `<details class="account-record"><summary>নতুন সহকারী</summary><form data-action="assistant-create"><label>নাম<input name="name" maxlength="100" required></label>
-        ${mobileInput}${passwordInput(false)}${permissionFields(['sales', 'payments'])}<button class="primary" type="submit">সহকারী যোগ করুন</button></form></details>` : ''}</section>
+      ${assistants.length < 2 ? `<details class="account-record"><summary>নতুন মডারেটর</summary><form data-action="assistant-create"><label>নাম<input name="name" maxlength="100" required></label>
+        ${mobileInput}${passwordInput(false)}${permissionFields(['sales', 'payments'])}<button class="primary" type="submit">মডারেটর যোগ করুন</button></form></details>` : ''}</section>
       <section class="panel account-panel"><h2>কার্যক্রমের রেকর্ড</h2><div id="audit-rows">${auditRows(audit) || '<p class="field-note">এখনো কোনো কার্যক্রম নেই।</p>'}</div>
       <button class="action-button" type="button" data-more-audit="${audit.at(-1)?.id ?? ''}" ${audit.length < 50 ? 'hidden' : ''}>আরও দেখুন</button></section>`);
   }
@@ -232,7 +243,13 @@ export async function initWorkspace(api) {
         <header class="admin-list-head"><div><h2 id="admin-workspaces-title">রেজিস্টার করা আড়ৎ</h2><p class="field-note" id="admin-list-count" aria-live="polite"></p></div>
           <div class="admin-controls"><label class="search-box"><span class="sr-only">আড়ৎ খুঁজুন</span><input id="admin-search" type="search" value="${escape(adminView.search)}" placeholder="আড়ৎ, মালিক বা প্ল্যান খুঁজুন"></label>
           <label><span class="sr-only">সাজানোর ধরন</span><select id="admin-sort"><option value="newest">নতুন রেজিস্ট্রেশন আগে</option><option value="expiry">নিকটতম মেয়াদ আগে</option></select></label></div></header>
-        <div id="admin-workspace-rows"></div>
+        <details class="account-record"><summary>নতুন আড়ৎ যোগ করুন</summary>
+          <form data-action="workspace-create">
+            <label>আড়তের নাম<input name="business" maxlength="100" required></label>
+            <label>প্রোপাইটরের নাম<input name="proprietor" maxlength="100" required></label>
+            ${mobileInput}${passwordInput(false)}<button type="submit" class="primary">আড়ৎ ও Admin তৈরি করুন</button>
+          </form>
+        </details><div id="admin-workspace-rows"></div>
       </section>
       <section class="panel account-panel" id="admin-plans" aria-labelledby="admin-plans-title">
         <header class="admin-list-head"><h2 id="admin-plans-title">সাবস্ক্রিপশন প্ল্যান</h2><button class="primary" type="button" data-new-plan>নতুন প্ল্যান</button></header>
@@ -241,6 +258,7 @@ export async function initWorkspace(api) {
           <span class="admin-record-plan">${numbers.format(plan.days)} দিন</span><strong>${money(plan.price)}</strong>
           <span class="admin-badge" data-status="${plan.active ? 'active' : 'suspended'}">${plan.active ? 'সক্রিয়' : 'বন্ধ'}</span></summary>${planForm(plan)}</details>`).join('')}
       </section>`;
+    showGoogleLink();
     byId('admin-sort').value = adminView.sort;
     syncAdminNavigation();
     renderAdminWorkspaces(open);
@@ -266,27 +284,7 @@ export async function initWorkspace(api) {
       button.textContent = form.hidden ? 'নতুন প্ল্যান' : 'ফর্ম বন্ধ করুন';
       if (!form.hidden) form.querySelector('input').focus();
     }
-    if (button.dataset.authTab) {
-      const tab = button.dataset.authTab;
-      for (const control of content.querySelectorAll('[data-auth-tab]')) control.setAttribute('aria-pressed', String(control === button));
-      for (const form of content.querySelectorAll('form')) form.hidden = form.dataset.action !== tab;
-      report('');
-    }
-    if (button.hasAttribute('data-otp')) {
-      const form = button.form;
-      button.disabled = true;
-      try {
-        const mobile = form.elements.mobile.value;
-        const result = await api('auth/otp', { mobile });
-        if (form.elements.mobile.value !== mobile) return;
-        challenge = result.challenge;
-        form.querySelector('[type="submit"]').disabled = false;
-        form.elements.code.focus();
-        report('WhatsApp-এ পাঠানো কোডটি লিখুন।');
-      } catch (error) { report(error.message, true); }
-      finally { button.disabled = false; }
-    }
-    if (button.dataset.remove && confirm('এই সহকারীর অ্যাকাউন্ট সরাবেন?')) {
+    if (button.dataset.remove && confirm('এই মডারেটরর অ্যাকাউন্ট সরাবেন?')) {
       button.disabled = true;
       try { await api('owner/assistants/' + button.dataset.remove, {}, 'DELETE'); await renderPanel(); }
       catch (error) { report(error.message, true); }
@@ -308,10 +306,6 @@ export async function initWorkspace(api) {
       adminView.search = event.target.value;
       renderAdminWorkspaces();
     }
-    if (event.target.name === 'mobile' && event.target.form?.dataset.action === 'register') {
-      challenge = '';
-      event.target.form.querySelector('[type="submit"]').disabled = true;
-    }
   });
   content.addEventListener('change', (event) => {
     if (event.target.id === 'admin-sort') {
@@ -329,12 +323,17 @@ export async function initWorkspace(api) {
     const data = Object.fromEntries(fields);
     const access = action === 'subscription-access';
     const active = form.dataset.active === 'true';
-    if (access && !confirm(active ? 'এই আড়তের অ্যাকাউন্ট চালু করবেন?' : 'এই আড়তের মালিক ও সহকারীদের খাতার অ্যাক্সেস বন্ধ করবেন?')) return;
+    if (access && !confirm(active ? 'এই আড়তের অ্যাকাউন্ট চালু করবেন?' : 'এই আড়তের মালিক ও মডারেটরদের খাতার অ্যাক্সেস বন্ধ করবেন?')) return;
     button.disabled = true;
     report('');
     try {
-      if (action === 'login' || action === 'register') {
-        await api('auth/' + action, { ...data, challenge });
+      if (action === 'google' || action === 'google-link') {
+        const { url } = await api('auth/' + action, {});
+        location.assign(url);
+        return;
+      }
+      if (action === 'login') {
+        await api('auth/login', data);
         location.reload();
         return;
       }
@@ -342,6 +341,7 @@ export async function initWorkspace(api) {
         const request = { ...data, active: fields.has('active'), permissions: fields.getAll('permission') };
         await api('owner/assistants' + (id ? '/' + id : ''), request, id ? 'PATCH' : 'POST');
       }
+      if (action === 'workspace-create') await api('super/workspaces', data);
       if (action === 'plan') await api('super/plans' + (id ? '/' + id : ''), { ...data, active: fields.has('active') }, id ? 'PATCH' : 'POST');
       if (action === 'subscription-renew') await api('super/workspaces/' + id, { planId: data.planId, reference: data.reference }, 'PATCH');
       if (access) await api('super/workspaces/' + id, { active }, 'PATCH');
@@ -352,7 +352,11 @@ export async function initWorkspace(api) {
     finally { button.disabled = false; }
   });
 
-  if (!user) { if (session) showAuth(); return null; }
+  if (!user) {
+    if (session) showAuth(googleEnabled);
+    reportGoogle();
+    return null;
+  }
   if (workspace) {
     setInterval(syncWorkspace, 15000);
     window.addEventListener('focus', syncWorkspace);
@@ -360,7 +364,8 @@ export async function initWorkspace(api) {
     window.addEventListener('pageshow', (event) => { if (event.persisted) syncWorkspace(); });
     document.addEventListener('visibilitychange', syncWorkspace);
   }
-  if (!available || user.role === 'super') { await renderPanel(); return null; }
+  if (!available || user.role === 'super') { await renderPanel(); reportGoogle(); return null; }
+  if (googleResult === 'linked' || googleResult === 'failed') { await renderPanel(); reportGoogle(); }
   byId('business-name').textContent = workspace.business;
   byId('proprietor-name').textContent = 'প্রোপাইটর - ' + workspace.proprietor;
   showWorkspacePlan();

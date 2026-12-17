@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AuthForms, date } from './account-forms';
+import { AuthForms, GoogleLink, date } from './account-forms';
 import OwnerDashboard from './owner-dashboard';
 import SuperDashboard from './super-dashboard';
 import LedgerRuntime from './ledger-runtime';
@@ -25,6 +25,7 @@ export default function AccountPanel() {
   const superAdmin = user?.role === 'super';
   const workspace = session?.workspace;
   const userId = user?.id;
+  const role = user?.role === 'owner' ? 'Admin' : user?.role === 'assistant' ? 'Moderator' : '';
 
   function report(message = '', error = false) {
     setStatus({ message, error });
@@ -44,14 +45,22 @@ export default function AccountPanel() {
     try { current = await request('auth/session'); }
     catch (error) { report(error.message, true); }
 
+    const url = new URL(window.location.href);
+    const googleResult = url.searchParams.get('google');
+    if (googleResult) {
+      url.searchParams.delete('google');
+      window.history.replaceState(window.history.state, '', url);
+    }
+
     setSession(current ?? null);
     const activeUser = current?.user;
     const canOpenLedger = current?.available && activeUser && activeUser.role !== 'super';
-    setVisible(!canOpenLedger);
-    if (!canOpenLedger) {
-      showAccountScreen(true);
-      return null;
-    }
+    const showAccount = !canOpenLedger || googleResult === 'linked' || googleResult === 'failed';
+    setVisible(showAccount);
+    if (showAccount) showAccountScreen(true);
+    if (googleResult === 'linked') report('Google অ্যাকাউন্ট যুক্ত হয়েছে।');
+    if (googleResult === 'failed') report('Google দিয়ে এগোনো যায়নি। মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করে Google অ্যাকাউন্ট যুক্ত করুন।', true);
+    if (!canOpenLedger) return null;
     byId('open-account').hidden = false;
     byId('business-name').textContent = current.workspace.business;
     byId('proprietor-name').textContent = 'প্রোপাইটর - ' + current.workspace.proprietor;
@@ -70,7 +79,7 @@ export default function AccountPanel() {
   }
 
   useEffect(() => {
-    if (visible && api && userId) run(refresh);
+    if (visible && api && userId) run(refresh, { clear: false });
     // Load the relevant dashboard when it is opened. Mutations explicitly refresh it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, api, userId]);
@@ -133,7 +142,7 @@ export default function AccountPanel() {
       <header className="page-head">
         <div>
           <h1 id="account-title">{superAdmin ? 'সুপার অ্যাডমিন' : workspace?.business ?? 'আড়ৎ হিসাব'}</h1>
-          <p id="account-subtitle">{user?.name ?? 'নিজের আড়তের খাতা খুলুন'}</p>
+          <p id="account-subtitle">{user ? [user.name, role].filter(Boolean).join(' · ') : 'নিজের আড়তের খাতা খুলুন'}</p>
         </div>
         <div className="account-actions" id="account-navigation" hidden={!user}>
           <button className="action-button" id="back-to-ledger" type="button" hidden={!available || superAdmin}
@@ -144,7 +153,8 @@ export default function AccountPanel() {
       </header>
       <p id="account-status" className={'form-status' + (status.error ? ' error' : '')} role="status" hidden={!status.message}>{status.message}</p>
       <div id="account-content">
-        {api && (!user ? <AuthForms {...{ api, run, report }} /> : superAdmin ?
+        {api && user && session?.googleEnabled && <GoogleLink {...{ api, run, user }} />}
+        {api && (!user ? <AuthForms {...{ api, run }} googleEnabled={session?.googleEnabled} /> : superAdmin ?
           <SuperDashboard {...{ api, run, data, refresh }} /> : workspace &&
           <OwnerDashboard {...{ api, run, session, data, refresh, appendAudit }} />)}
       </div>

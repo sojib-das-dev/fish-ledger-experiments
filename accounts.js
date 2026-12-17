@@ -46,6 +46,13 @@ export function createAccounts(db) {
     ) STRICT;
   `);
 
+  transaction(() => {
+    if (!db.prepare('PRAGMA table_info(accounts)').all().some((column) => column.name === 'google_sub')) {
+      db.exec('ALTER TABLE accounts ADD COLUMN google_sub TEXT');
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS account_google_subject ON accounts(google_sub)');
+  });
+
   function transaction(work) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -119,6 +126,27 @@ export function createAccounts(db) {
     });
   }
 
+  function linkGoogle(sessionToken, subject) {
+    return transaction(() => {
+      const user = session(sessionToken);
+      if (!user) throw new AccessError(401, 'আবার লগইন করে Google অ্যাকাউন্ট যুক্ত করুন।');
+      const linked = db.prepare('SELECT id FROM accounts WHERE google_sub = ?').get(subject);
+      const row = accountById(user.id);
+      requireValue((!linked || linked.id === user.id) && (!row.google_sub || row.google_sub === subject),
+        'এই Google অ্যাকাউন্ট যুক্ত করা যায়নি।');
+      db.prepare('UPDATE accounts SET google_sub = ? WHERE id = ?').run(subject, user.id);
+    });
+  }
+
+  function loginGoogle(subject) {
+    return transaction(() => {
+      const row = db.prepare('SELECT * FROM accounts WHERE google_sub = ? AND active = 1 AND removed_at IS NULL').get(subject);
+      if (!row) throw new AccessError(401, 'এই Google অ্যাকাউন্ট দিয়ে লগইন করা যায়নি।');
+      if (row.shop_id) audit(row.shop_id, row.id, 'login', 'account', row.id);
+      return createSession(row.id);
+    });
+  }
+
   async function requestOtp(input, ip, delivery) {
     limit('otp-ip:' + ip, 15, 60);
     const phone = mobileNumber(input.mobile);
@@ -134,7 +162,7 @@ export function createAccounts(db) {
     return { challenge: value };
   }
 
-  function addOwner(input, hash, legacyId, action = 'register') {
+  function addOwner(input, hash, legacyId, action = 'register', actorId = null) {
     requireValue(!account(input.mobile), 'এই মোবাইল নম্বরে আগে থেকেই একটি অ্যাকাউন্ট আছে।');
     const shop = legacyId ?? Number(db.prepare('INSERT INTO shops(name) VALUES (?)').run('workspace-' + randomUUID()).lastInsertRowid);
     requireValue(!workspace(shop) && db.prepare('SELECT id FROM shops WHERE id = ?').get(shop), 'আড়ৎটি খালি বা পাওয়া যায়নি।');
@@ -144,7 +172,7 @@ export function createAccounts(db) {
       VALUES (?, ?, ?, 1, ?, ?, ?)`).run(shop, input.business, input.proprietor, day, afterDays(day, days - 1), timestamp());
     const id = Number(db.prepare(`INSERT INTO accounts(shop_id, name, mobile, password_hash, role)
       VALUES (?, ?, ?, ?, 'owner')`).run(shop, input.owner ?? input.proprietor, input.mobile, hash).lastInsertRowid);
-    audit(shop, action === 'provision' ? null : id, action, 'workspace', shop, null, workspace(shop));
+    audit(shop, action === 'provision' ? actorId : id, action, 'workspace', shop, null, workspace(shop));
     return id;
   }
 
@@ -179,10 +207,10 @@ export function createAccounts(db) {
     });
   }
 
-  async function provisionOwner(input) {
+  async function provisionOwner(input, actorId) {
     const fields = ownerFields(input);
     const hash = await passwordHash(input.password);
-    return transaction(() => addOwner(fields, hash, undefined, 'provision'));
+    return transaction(() => addOwner(fields, hash, undefined, 'provision', actorId));
   }
 
   function assistants(shop) {
@@ -192,12 +220,12 @@ export function createAccounts(db) {
 
   async function addAssistant(user, input) {
     const phone = mobileNumber(input.mobile);
-    const label = name(input.name, 'সহকারীর নাম');
+    const label = name(input.name, 'মডারেটরর নাম');
     const rules = assistantPermissions(input.permissions);
     const hash = await passwordHash(input.password);
     return transaction(() => {
       requireValue(available(workspace(user.shopId)), 'আড়তের সাবস্ক্রিপশন সক্রিয় করুন।');
-      requireValue(assistants(user.shopId).length < 2, 'সর্বোচ্চ দুইজন সহকারী রাখা যাবে।');
+      requireValue(assistants(user.shopId).length < 2, 'সর্বোচ্চ দুইজন মডারেটর রাখা যাবে।');
       requireValue(!account(phone), 'এই মোবাইল নম্বরে একটি অ্যাকাউন্ট আছে।');
       const id = Number(db.prepare(`INSERT INTO accounts(shop_id, name, mobile, password_hash, role, permissions)
         VALUES (?, ?, ?, ?, 'assistant', ?)`).run(user.shopId, label, phone, hash, JSON.stringify(rules)).lastInsertRowid);
@@ -209,7 +237,7 @@ export function createAccounts(db) {
   function changeAssistant(user, id, input, remove) {
     return transaction(() => {
       const row = accountById(id);
-      requireValue(row?.shop_id === user.shopId && row.role === 'assistant' && !row.removed_at, 'সহকারী পাওয়া যায়নি।');
+      requireValue(row?.shop_id === user.shopId && row.role === 'assistant' && !row.removed_at, 'মডারেটর পাওয়া যায়নি।');
       requireValue(remove || typeof input.active === 'boolean', 'অ্যাকাউন্টের অবস্থা বাছুন।');
       const rules = input.permissions === undefined ? row.permissions : JSON.stringify(assistantPermissions(input.permissions));
       db.prepare('UPDATE accounts SET active = ?, removed_at = ?, permissions = ? WHERE id = ?')
@@ -289,6 +317,6 @@ export function createAccounts(db) {
     for (const table of ['sessions', 'verification_challenges', 'access_limits']) db.prepare('DELETE FROM ' + table + ' WHERE expires <= ?').run(now);
   }
 
-  return { workspace, available, session, logout, login, requestOtp, register, bootstrap, provisionOwner, assistants, addAssistant,
+  return { workspace, available, session, logout, login, linkGoogle, loginGoogle, requestOtp, register, bootstrap, provisionOwner, assistants, addAssistant,
     changeAssistant, plans, savePlan, listWorkspaces, updateSubscription, auditLog, cleanup };
 }

@@ -1,4 +1,5 @@
 import { createOfflineLedger } from './offline.js';
+import { units } from './ledger-values.js';
 
 const icons = {
   fish: 'M6 12c2-4 5-6 8-6 4 0 7 3 8 6-1 3-4 6-8 6-3 0-6-2-8-6ZM6 12 2 8v8l4-4Zm11-1h.01',
@@ -467,7 +468,7 @@ async function renderEntryLedger(keepOpen = false) {
   byId('daily-chart').hidden = Boolean(buyer);
   byId('entry-ledger').hidden = !buyer;
   const node = byId('entry-ledger-details');
-  const openDays = keepOpen ? new Set(Array.from(node.querySelectorAll('.history-day[open]'), (detail) => detail.dataset.day)) : new Set([state.today]);
+  const openDays = keepOpen ? new Set(Array.from(node.querySelectorAll('.history-day[open]'), (detail) => detail.dataset.day)) : new Set();
   state.entryDays = new Map();
   node.textContent = '';
   if (!buyer) return;
@@ -571,12 +572,13 @@ function openUpdate(kind, item, buyer, day) {
   const payment = kind === 'payment';
   const debtPayment = kind === 'debt-payment';
   const identity = kind === 'buyer';
+  const transactionDay = day ?? item?.day;
   updateTarget = { kind, id: item?.id ?? buyer.id, shop: state.shop, day };
+  if (payment) Object.assign(updateTarget, { buyerId: buyer.id, transactionDay });
   updateForm.reset();
   const titles = { sale: 'মাছ বিক্রি সংশোধন', payment: day ? 'টাকা জমা নিন' : 'টাকা জমা সংশোধন',
     phone: 'মোবাইল নম্বর যোগ করুন', buyer: 'নাম ও ঠিকানা সংশোধন', 'debt-payment': 'দেনা পরিশোধ করুন' };
   byId('update-title').textContent = titles[kind];
-  const transactionDay = day ?? item?.day;
   byId('update-description').textContent = debtPayment ? item.name + ' · বাকি ' + money(item.amount - (item.paid ?? 0))
     : label(buyer) + (transactionDay ? ' · ' + (item?.fish ? item.fish + ' · ' : '') + formatDate(transactionDay) : '');
   byId('update-sale-fields').hidden = !sale;
@@ -731,6 +733,27 @@ bindFormAction('editBuyer', byId('edit-buyer'), 'click', () => {
   const buyer = state.data.buyers.find((item) => item.id === state.historyBuyer);
   if (buyer) openUpdate('buyer', null, buyer);
 });
+async function confirmPaymentSurplus({ shop, buyerId, transactionDay, id, day }, value) {
+  const amount = units(value, 2, 'জমা');
+  const items = await api(shopPath('history/' + buyerId, shop));
+  // An edit replaces the original payment, so exclude that payment from the balance.
+  const due = items.reduce((balance, item) => {
+    if (item.day > transactionDay || (!day && item.kind === 'payment' && item.id === id)) return balance;
+    return balance + (item.kind === 'payment' ? -item.amount : item.amount);
+  }, 0);
+  const surplus = amount - due;
+  if (surplus < 5000) return true;
+
+  const dialog = byId('payment-surplus-dialog');
+  byId('payment-surplus-description').textContent =
+    'এই তারিখের বাকি ' + money(Math.max(0, due)) + '। এই জমা সেভ করলে অগ্রিম হবে ' + money(surplus) + '। সেভ করবেন?';
+  dialog.returnValue = '';
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true });
+    dialog.showModal();
+  });
+}
+
 const updateDialog = byId('update-dialog');
 const updateCancel = byId('update-cancel');
 const updateSave = updateForm.querySelector('[type="submit"]');
@@ -749,6 +772,10 @@ bindFormAction('saveUpdate', updateForm, 'submit', async (event) => {
   updateSave.disabled = updateCancel.disabled = true;
   report(byId('update-status'), '');
   try {
+    if (kind === 'payment' && !await confirmPaymentSurplus(updateTarget, fields.amount)) {
+      updateForm.elements.amount.focus();
+      return;
+    }
     if (debtPayment) await api(shopPath('debts/' + id, shop), { amount: fields.amount });
     else if (day) await api(shopPath('entries', shop), { kind, amount: fields.amount, buyerId: id, day });
     else await api(shopPath(resource + '/' + id, shop), fields, 'PATCH');
@@ -963,7 +990,7 @@ async function startLedger() {
     if (!may('sales') && !may('payments')) byId('entry').hidden = true;
     else if (!may('sales')) changeKind('payment');
   }
-  byId('ledger-sidebar').hidden = byId('ledger-main').hidden = false;
+  byId('ledger-sidebar').hidden = byId('ledger-main').hidden = document.body.classList.contains('account-screen');
   const { shops, day, demo } = await api('shops');
   state.shop = shops[0].id;
   state.today = day;

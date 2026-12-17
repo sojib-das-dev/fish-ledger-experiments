@@ -1,0 +1,26 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "web/out",
+  "rewrites": [
+    {
+      "source": "/api/:ledgerRoute((?:auth|owner|super|shops)(?:/[a-z0-9-]+)*)",
+      "destination": "/api/ledger?ledgerRoute=:ledgerRoute"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ],
+  "git": {
+    "deploymentEnabled": false
+  }
+}

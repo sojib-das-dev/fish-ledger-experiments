@@ -57,6 +57,14 @@ export default function LedgerDialogs() {
           <div className="dialog-actions"><button type="button" id="update-cancel" onClick={ledgerAction('closeUpdate')}>বন্ধ করুন</button><button className="primary" type="submit">সেভ করুন</button></div>
         </form>
       </dialog>
+      <dialog id="payment-surplus-dialog" aria-labelledby="payment-surplus-title" aria-describedby="payment-surplus-description">
+        <h2 id="payment-surplus-title">বাকির চেয়ে বেশি জমা</h2>
+        <p id="payment-surplus-description" className="field-note"></p>
+        <form method="dialog" className="dialog-actions">
+          <button type="submit" value="no" autoFocus>No</button>
+          <button type="submit" value="yes" className="primary">Yes</button>
+        </form>
+      </dialog>
       <dialog id="delete-dialog" onCancel={ledgerAction('cancelDelete')} aria-labelledby="delete-title" aria-describedby="delete-description">
         <h2 id="delete-title"></h2>
         <p id="delete-description" className="field-note"></p>
