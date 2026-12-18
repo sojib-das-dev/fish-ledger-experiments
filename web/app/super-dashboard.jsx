@@ -18,8 +18,25 @@ function PlanForm({ plan, onSave, inputRef }) {
   </AccountForm>;
 }
 
-function WorkspaceCard({ shop, plans, revision, renew, changeAccess }) {
+function WorkspaceCard({ shop, plans, revision, renew, changeAccess, remove }) {
   const state = workspaceState(shop);
+  const dialog = useRef(null);
+
+  const [error, setError] = useState('');
+
+  function openDelete() {
+    setError('');
+    dialog.current.showModal();
+  }
+
+  async function confirmDelete(fields) {
+    setError('');
+    try {
+      await remove(shop.shop_id, fields.get('password'), () => dialog.current.close());
+    } catch (failure) {
+      setError(failure.message);
+    }
+  }
   return <details className="account-record admin-record" data-workspace={shop.shop_id}>
     <summary>
       <span className="admin-business"><strong>{shop.business}</strong><small>{shop.proprietor}</small></span>
@@ -51,6 +68,22 @@ function WorkspaceCard({ shop, plans, revision, renew, changeAccess }) {
           {shop.active ? 'অ্যাকাউন্ট বন্ধ করুন' : 'অ্যাকাউন্ট চালু করুন'}
         </button>}
       </AccountForm>
+      <button className="action-button danger-outline" type="button" onClick={openDelete}>আড়ৎ মুছুন</button>
+      <dialog ref={dialog} aria-labelledby={'remove-workspace-' + shop.shop_id}
+        onClose={(event) => event.currentTarget.querySelector('form').reset()}>
+        <h2 id={'remove-workspace-' + shop.shop_id}>আড়ৎ মুছবেন?</h2>
+        <p><strong>{shop.business}</strong> তালিকা থেকে সরে যাবে এবং ব্যবহারকারীদের অ্যাক্সেস বন্ধ হবে। হিসাব সংরক্ষিত থাকবে।</p>
+        <AccountForm onAction={confirmDelete}>
+          {(saving) => <>
+            <Password current />
+            {error && <p className="form-status error" role="alert">{error}</p>}
+            <div className="dialog-actions">
+              <button type="button" disabled={saving} onClick={() => dialog.current.close()}>বাতিল</button>
+              <button className="primary danger-fill" type="submit" disabled={saving}>আড়ৎ মুছুন</button>
+            </div>
+          </>}
+        </AccountForm>
+      </dialog>
     </div>
   </details>;
 }
@@ -106,6 +139,12 @@ export default function SuperDashboard({ data, api, refresh, run }) {
     }, { message: active ? 'অ্যাকাউন্ট চালু হয়েছে।' : 'অ্যাকাউন্ট বন্ধ হয়েছে।' });
   }
 
+  async function remove(id, password, close) {
+    await api('super/workspaces/' + id, { password }, 'DELETE');
+    close();
+    await run(refresh, { message: 'আড়ৎ মুছে দেওয়া হয়েছে।' });
+  }
+
   function savePlan(fields, id) {
     return run(async () => {
       await api('super/plans' + (id ? '/' + id : ''), { ...Object.fromEntries(fields), active: fields.has('active') }, id ? 'PATCH' : 'POST');
@@ -149,7 +188,7 @@ export default function SuperDashboard({ data, api, refresh, run }) {
         </>}
       </AccountForm>}
       <div id="admin-workspace-rows" key={JSON.stringify([filter, search, sort])}>
-        {rows.length ? rows.map((shop) => <WorkspaceCard key={shop.shop_id} {...{ shop, plans: activePlans, revision, renew, changeAccess }} />) :
+        {rows.length ? rows.map((shop) => <WorkspaceCard key={shop.shop_id} {...{ shop, plans: activePlans, revision, renew, changeAccess, remove }} />) :
           <p className="empty">{workspaces.length ? 'এই ফিল্টারে কোনো আড়ৎ পাওয়া যায়নি।' : 'এখনো কোনো আড়ৎ রেজিস্ট্রেশন করেনি।'}</p>}
       </div>
     </section>

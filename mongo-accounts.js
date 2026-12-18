@@ -44,7 +44,7 @@ export async function createMongoAccounts(client, db) {
   ];
   async function workspace(id, session) {
     if (!id) return undefined;
-    return await workspaces.aggregate([{ $match: { _id: id } }, ...joinPlan], { session }).next() ?? undefined;
+    return await workspaces.aggregate([{ $match: { _id: id, deleted_at: null } }, ...joinPlan], { session }).next() ?? undefined;
   }
   const account = (mobile, session) => accounts.findOne({ mobile }, { session });
   const accountById = (id, session) => accounts.findOne({ _id: id }, { session });
@@ -78,7 +78,7 @@ export async function createMongoAccounts(client, db) {
     const row = await sessions.findOne({ _id: digest(value), expires: { $gt: new Date() } }, { session });
     if (!row) return null;
     const user = await accounts.findOne({ _id: row.account_id, active: 1, removed_at: null }, { session });
-    return user ? profile(user) : null;
+    return user && (!user.shop_id || await workspace(user.shop_id, session)) ? profile(user) : null;
   }
 
   async function logout(value) {
@@ -104,6 +104,7 @@ export async function createMongoAccounts(client, db) {
         throw new AccessError(401, 'মোবাইল নম্বর বা পাসওয়ার্ড সঠিক নয়।');
       }
       await limits.deleteOne({ _id: digest('login-phone:' + phone) }, { session });
+      if (current.shop_id && !await workspace(current.shop_id, session)) throw new AccessError(403, 'এই আড়তের অ্যাকাউন্ট বন্ধ আছে।');
       if (current.shop_id) await audit(session, current.shop_id, current.id, 'login', 'account', current.id);
       return createSession(current.id, session);
     });
@@ -125,6 +126,7 @@ export async function createMongoAccounts(client, db) {
     return change(async (session) => {
       const row = await accounts.findOne({ google_sub: subject, active: 1, removed_at: null }, { session });
       if (!row) throw new AccessError(401, 'এই Google অ্যাকাউন্ট দিয়ে লগইন করা যায়নি।');
+      if (row.shop_id && !await workspace(row.shop_id, session)) throw new AccessError(403, 'এই আড়তের অ্যাকাউন্ট বন্ধ আছে।');
       if (row.shop_id) await audit(session, row.shop_id, row.id, 'login', 'account', row.id);
       return createSession(row.id, session);
     });
@@ -261,7 +263,9 @@ export async function createMongoAccounts(client, db) {
   }
 
   async function listWorkspaces() {
-    const rows = await workspaces.aggregate([{ $sort: { created_at: -1, shop_id: -1 } }, ...joinPlan]).toArray();
+    const rows = await workspaces.aggregate([
+      { $match: { deleted_at: null } }, { $sort: { created_at: -1, shop_id: -1 } }, ...joinPlan,
+    ]).toArray();
     return rows.map((row) => ({ ...row, available: available(row) }));
   }
 
@@ -298,6 +302,31 @@ export async function createMongoAccounts(client, db) {
     }, id);
   }
 
+  async function deleteWorkspace(user, id, password, sessionToken) {
+    const key = 'workspace-delete:' + user.id;
+    await limit(key, 5, 15);
+    const actor = await accountById(user.id);
+    if (!await checkPassword(password, actor?.password_hash)) {
+      throw new AccessError(403, 'সুপার অ্যাডমিনের পাসওয়ার্ড সঠিক নয়।');
+    }
+    return change(async (session) => {
+      const current = await getSession(sessionToken, session);
+      if (current?.id !== user.id || current.role !== 'super' ||
+          (await accountById(user.id, session)).password_hash !== actor.password_hash) {
+        throw new AccessError(403, 'সুপার অ্যাডমিন হিসেবে আবার লগইন করুন।');
+      }
+      const before = await workspace(id, session);
+      if (!before) throw new AccessError(404, 'আড়ৎ পাওয়া যায়নি।');
+      const removedAt = timestamp();
+      await workspaces.updateOne({ _id: id }, { $set: { active: 0, deleted_at: removedAt } }, { session });
+      const members = await accounts.distinct('id', { shop_id: id }, { session });
+      await sessions.deleteMany({ account_id: { $in: members } }, { session });
+      await audit(session, id, user.id, 'delete', 'workspace', id, before, { deleted_at: removedAt });
+      await limits.deleteOne({ _id: digest(key) }, { session });
+      return {};
+    }, id);
+  }
+
   function auditLog(shop, before = Number.MAX_SAFE_INTEGER) {
     return db.collection('audit_events').aggregate([
       { $match: { shop_id: shop, id: { $lt: before } } }, { $sort: { id: -1 } }, { $limit: 50 },
@@ -312,5 +341,5 @@ export async function createMongoAccounts(client, db) {
   }
 
   return { workspace, available, session: getSession, logout, login, linkGoogle, loginGoogle, requestOtp, register, bootstrap, provisionOwner, assistants,
-    addAssistant, changeAssistant, plans, savePlan, listWorkspaces, updateSubscription, auditLog, cleanup };
+    addAssistant, changeAssistant, plans, savePlan, listWorkspaces, updateSubscription, deleteWorkspace, auditLog, cleanup };
 }

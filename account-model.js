@@ -9,7 +9,7 @@ export const token = () => randomBytes(32).toString('base64url');
 export const afterDays = (day, days) => new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
 export const timestamp = () => new Date().toISOString();
 export const permissions = ['sales', 'payments', 'buyers', 'debts', 'corrections'];
-export const available = (shop) => Boolean(shop?.active && shop.expires >= today());
+export const available = (shop) => Boolean(shop?.active && !shop.deleted_at && shop.expires >= today());
 export const profile = (row) => ({ id: row.id, name: row.name, mobile: row.mobile, role: row.role,
   shopId: row.shop_id, active: Boolean(row.active), permissions: JSON.parse(row.permissions), googleLinked: Boolean(row.google_sub) });
 export const sessionMinutes = 12 * 60;

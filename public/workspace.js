@@ -115,6 +115,19 @@ function workspaceCard(shop, planOptions, open) {
       <form class="admin-access" data-action="subscription-access" data-id="${shop.shop_id}" data-active="${shop.active ? 'false' : 'true'}">
         <button class="action-button${shop.active ? ' danger-outline' : ''}" type="submit">${shop.active ? 'অ্যাকাউন্ট বন্ধ করুন' : 'অ্যাকাউন্ট চালু করুন'}</button>
       </form>
+      <button class="action-button danger-outline" type="button" data-workspace-delete>আড়ৎ মুছুন</button>
+      <dialog aria-labelledby="remove-workspace-${shop.shop_id}">
+        <h2 id="remove-workspace-${shop.shop_id}">আড়ৎ মুছবেন?</h2>
+        <p><strong>${escape(shop.business)}</strong> তালিকা থেকে সরে যাবে এবং ব্যবহারকারীদের অ্যাক্সেস বন্ধ হবে। হিসাব সংরক্ষিত থাকবে।</p>
+        <form data-action="workspace-delete" data-id="${shop.shop_id}">
+          <label>পাসওয়ার্ড<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+          <p class="form-status error" role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button type="button" data-cancel-workspace-delete>বাতিল</button>
+            <button class="primary danger-fill" type="submit">আড়ৎ মুছুন</button>
+          </div>
+        </form>
+      </dialog>
     </div></details>`;
 }
 
@@ -309,6 +322,17 @@ export async function initWorkspace(api) {
   content.addEventListener('click', async (event) => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
+    if (button.hasAttribute('data-workspace-delete')) {
+      const dialog = button.closest('[data-workspace]').querySelector('dialog');
+      dialog.querySelector('form').reset();
+      dialog.querySelector('[role="alert"]').hidden = true;
+      dialog.showModal();
+      return;
+    }
+    if (button.hasAttribute('data-cancel-workspace-delete')) {
+      button.closest('dialog').close();
+      return;
+    }
     if (button.dataset.activityModerator) {
       activityModerator = Number(button.dataset.activityModerator);
       content.querySelectorAll('[data-activity-moderator]').forEach((tab) =>
@@ -383,6 +407,13 @@ export async function initWorkspace(api) {
     button.disabled = true;
     report('');
     try {
+      if (action === 'workspace-delete') {
+        await api('super/workspaces/' + id, { password: data.password }, 'DELETE');
+        form.closest('dialog').close();
+        await renderPanel();
+        report('আড়ৎ মুছে দেওয়া হয়েছে।');
+        return;
+      }
       if (action === 'login') {
         await api('auth/login', data);
         location.reload();
@@ -399,7 +430,13 @@ export async function initWorkspace(api) {
       await renderPanel();
       report(access ? (active ? 'অ্যাকাউন্ট চালু হয়েছে।' : 'অ্যাকাউন্ট বন্ধ হয়েছে।') :
         action === 'subscription-renew' ? 'সাবস্ক্রিপশনের মেয়াদ আপডেট হয়েছে।' : 'সেভ হয়েছে।');
-    } catch (error) { report(error.message, true); }
+    } catch (error) {
+      if (action === 'workspace-delete') {
+        const status = form.querySelector('[role="alert"]');
+        status.textContent = error.message;
+        status.hidden = false;
+      } else report(error.message, true);
+    }
     finally { button.disabled = false; }
   });
 

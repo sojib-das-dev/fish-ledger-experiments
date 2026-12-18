@@ -302,6 +302,28 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   assert.equal((await get('auth/session', 200, owner)).available, false);
   await post('auth/logout', 200, {}, owner);
   assert.equal((await get('auth/session', 200, owner)).user, null);
+
+  const workspacePath = 'super/workspaces/' + user.shopId;
+  const remove = (status, cookie, body) => request(workspacePath, status, { cookie, body, method: 'DELETE' });
+  await remove(401, undefined, { password });
+  await remove(403, other, { password });
+  await remove(403, superSession, {});
+  await remove(403, superSession, { password: 'wrong-password' });
+  assert.ok((await get('super/workspaces', 200, superSession)).some((row) => row.shop_id === user.shopId));
+  await remove(200, superSession, { password });
+  await remove(404, superSession, { password });
+  assert.ok(!(await get('super/workspaces', 200, superSession)).some((row) => row.shop_id === user.shopId));
+  assert.equal((await get('auth/session', 200, secondAssistant)).user, null);
+  await get(root + 'dashboard?day=' + today(), 401, secondAssistant);
+  await post('auth/login', 403, { mobile: '01900000001', password });
+  await patch(workspacePath, 400, { active: true }, superSession);
+  await get('shops/' + otherId + '/dashboard?day=' + today(), 200, other);
+  assert.ok((await ledger.history(user.shopId, buyer.id)).length > 0);
+  const deletion = (await ledger.accounts.auditLog(user.shopId)).find((row) =>
+    row.action === 'delete' && row.resource === 'workspace');
+  assert.equal(deletion.actor_id, superUser.id);
+  assert.equal(deletion.record_id, user.shopId);
+  assert.ok(JSON.parse(deletion.after_json).deleted_at);
 }
 
 test('verified SQLite accounts enforce tenant, permissions, attribution and subscription access', (t) => verifyWorkspaceBackend(t));

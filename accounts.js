@@ -51,6 +51,9 @@ export function createAccounts(db) {
       db.exec('ALTER TABLE accounts ADD COLUMN google_sub TEXT');
     }
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS account_google_subject ON accounts(google_sub)');
+    if (!db.prepare('PRAGMA table_info(workspaces)').all().some((column) => column.name === 'deleted_at')) {
+      db.exec('ALTER TABLE workspaces ADD COLUMN deleted_at TEXT');
+    }
   });
 
   function transaction(work) {
@@ -72,7 +75,7 @@ export function createAccounts(db) {
   }
 
   const workspace = (id) => db.prepare(`SELECT w.*, p.name AS plan FROM workspaces w JOIN plans p ON p.id = w.plan_id
-    WHERE w.shop_id = ?`).get(id);
+    WHERE w.shop_id = ? AND w.deleted_at IS NULL`).get(id);
   const account = (mobile) => db.prepare('SELECT * FROM accounts WHERE mobile = ?').get(mobile);
   const accountById = (id) => db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
 
@@ -97,7 +100,7 @@ export function createAccounts(db) {
     if (!validToken(value)) return null;
     const row = db.prepare(`SELECT a.* FROM sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.digest = ? AND s.expires > ? AND a.active = 1 AND a.removed_at IS NULL`).get(digest(value), Date.now());
-    return row ? profile(row) : null;
+    return row && (!row.shop_id || workspace(row.shop_id)) ? profile(row) : null;
   }
 
   function logout(value) {
@@ -121,6 +124,7 @@ export function createAccounts(db) {
     }
     db.prepare('DELETE FROM access_limits WHERE key = ?').run(digest('login-phone:' + phone));
     return transaction(() => {
+      if (row.shop_id && !workspace(row.shop_id)) throw new AccessError(403, 'এই আড়তের অ্যাকাউন্ট বন্ধ আছে।');
       if (row.shop_id) audit(row.shop_id, row.id, 'login', 'account', row.id);
       return createSession(row.id);
     });
@@ -142,6 +146,7 @@ export function createAccounts(db) {
     return transaction(() => {
       const row = db.prepare('SELECT * FROM accounts WHERE google_sub = ? AND active = 1 AND removed_at IS NULL').get(subject);
       if (!row) throw new AccessError(401, 'এই Google অ্যাকাউন্ট দিয়ে লগইন করা যায়নি।');
+      if (row.shop_id && !workspace(row.shop_id)) throw new AccessError(403, 'এই আড়তের অ্যাকাউন্ট বন্ধ আছে।');
       if (row.shop_id) audit(row.shop_id, row.id, 'login', 'account', row.id);
       return createSession(row.id);
     });
@@ -271,7 +276,7 @@ export function createAccounts(db) {
 
   function listWorkspaces() {
     return db.prepare(`SELECT w.*, p.name AS plan FROM workspaces w JOIN plans p ON p.id = w.plan_id
-      ORDER BY w.created_at DESC, w.shop_id DESC`).all().map((row) => ({ ...row, available: available(row) }));
+      WHERE w.deleted_at IS NULL ORDER BY w.created_at DESC, w.shop_id DESC`).all().map((row) => ({ ...row, available: available(row) }));
   }
 
   function updateSubscription(user, id, input) {
@@ -307,6 +312,29 @@ export function createAccounts(db) {
     });
   }
 
+  async function deleteWorkspace(user, id, password, sessionToken) {
+    const key = 'workspace-delete:' + user.id;
+    limit(key, 5, 15);
+    const actor = accountById(user.id);
+    if (!await checkPassword(password, actor?.password_hash)) {
+      throw new AccessError(403, 'সুপার অ্যাডমিনের পাসওয়ার্ড সঠিক নয়।');
+    }
+    return transaction(() => {
+      const current = session(sessionToken);
+      if (current?.id !== user.id || current.role !== 'super' || accountById(user.id).password_hash !== actor.password_hash) {
+        throw new AccessError(403, 'সুপার অ্যাডমিন হিসেবে আবার লগইন করুন।');
+      }
+      const before = workspace(id);
+      if (!before) throw new AccessError(404, 'আড়ৎ পাওয়া যায়নি।');
+      const removedAt = timestamp();
+      db.prepare('UPDATE workspaces SET active = 0, deleted_at = ? WHERE shop_id = ?').run(removedAt, id);
+      db.prepare('DELETE FROM sessions WHERE account_id IN (SELECT id FROM accounts WHERE shop_id = ?)').run(id);
+      audit(id, user.id, 'delete', 'workspace', id, before, { deleted_at: removedAt });
+      db.prepare('DELETE FROM access_limits WHERE key = ?').run(digest(key));
+      return {};
+    });
+  }
+
   function auditLog(shop, before = Number.MAX_SAFE_INTEGER) {
     return db.prepare(`SELECT e.*, a.name AS actorName FROM audit_events e LEFT JOIN accounts a ON a.id = e.actor_id
       WHERE e.shop_id = ? AND e.id < ? ORDER BY e.id DESC LIMIT 50`).all(shop, before);
@@ -318,5 +346,5 @@ export function createAccounts(db) {
   }
 
   return { workspace, available, session, logout, login, linkGoogle, loginGoogle, requestOtp, register, bootstrap, provisionOwner, assistants, addAssistant,
-    changeAssistant, plans, savePlan, listWorkspaces, updateSubscription, auditLog, cleanup };
+    changeAssistant, plans, savePlan, listWorkspaces, updateSubscription, deleteWorkspace, auditLog, cleanup };
 }

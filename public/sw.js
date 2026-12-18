@@ -1,6 +1,6 @@
 const scope = new URL('./', self.location.href);
 const buildAssets = [];
-const cacheName = (buildAssets.length ? 'fish-ledger-shell-v13-' : 'fish-ledger-shell-v12-') + scope.pathname;
+const cacheName = (buildAssets.length ? 'fish-ledger-shell-v14-' : 'fish-ledger-shell-v13-') + scope.pathname;
 const files = ['', 'style.css', 'app.js', 'workspace.js', 'offline.js', 'sync-model.js', 'demo.js', 'ledger-values.js', 'receipt-details.js', 'dues-pdf.js', ...buildAssets];
 const assets = new Map(files.map((file) => [new URL(file, scope).pathname, new URL(file, scope).href]));
 assets.set(new URL('index.html', scope).pathname, scope.href);

@@ -235,6 +235,9 @@ export function createLedgerRequestListener({ ledger, workspaceLedger = ledger, 
           return json(response, 201, { accountId });
         }
         if (patch && section === 'workspaces' && id) return json(response, 200, await accounts.updateSubscription(user, id, input));
+        if (remove && section === 'workspaces' && Number.isSafeInteger(id) && id > 0) {
+          return json(response, 200, await accounts.deleteWorkspace(user, id, input.password, session));
+        }
         if (get && section === 'plans' && !id) return json(response, 200, await accounts.plans());
         if (section === 'plans' && ((post && !id) || (patch && id))) return json(response, 200, await accounts.savePlan(user, id, input));
       }
