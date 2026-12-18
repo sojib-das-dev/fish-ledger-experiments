@@ -1,9 +1,8 @@
 import { isIP } from 'node:net';
 import { openMongoBackend } from './mongo-backend.js';
 import { createLedgerRequestListener } from './server.js';
-import { googleSignIn } from './google-sign-in.js';
 
-const ledgerPath = /^\/api\/(?:auth|owner|super|shops)(?:\/[a-z0-9-]+)*$/;
+const ledgerPath = /^\/api\/(?:auth|owner|super|shops|profile)(?:\/[a-z0-9-]+)*$/;
 
 function allowedOrigins(env) {
   if (env.FISH_LEDGER_ORIGIN) {
@@ -25,7 +24,7 @@ function jsonError(status, error) {
   });
 }
 
-export function createVercelLedgerHandler({ env = process.env, openBackend = openMongoBackend, google = googleSignIn(env) } = {}) {
+export function createVercelLedgerHandler({ env = process.env, openBackend = openMongoBackend } = {}) {
   const origins = allowedOrigins(env);
   let backend;
 
@@ -58,7 +57,7 @@ export function createVercelLedgerHandler({ env = process.env, openBackend = ope
       return jsonError(503, 'হিসাবের সার্ভার এখন পাওয়া যাচ্ছে না।');
     }
 
-    const listener = createLedgerRequestListener({ ledger, publicOrigin: url.origin, google });
+    const listener = createLedgerRequestListener({ ledger, publicOrigin: url.origin });
     const ip = env.VERCEL === '1' ? request.headers.get('x-vercel-forwarded-for') : null;
     const headers = new Headers();
     let status = 200;

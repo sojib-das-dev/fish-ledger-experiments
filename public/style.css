@@ -39,6 +39,7 @@ nav { display: grid; gap: 5px; }
 nav button { display: flex; align-items: center; gap: 10px; text-align: left; color: #c6dbe7; background: transparent; border: 0; border-radius: 9px; padding: 10px 11px; }
 nav button[aria-current="page"] { color: #a1f5e1; background: #234b58; font-weight: 700; box-shadow: inset 3px 0 #67dbc3; }
 nav button:hover { background: #24475b; }
+#open-account .account-avatar { display: none; }
 main { min-width: 0; width: 100%; max-width: 1560px; margin: 0 auto; padding: 30px clamp(18px, 3vw, 46px) 42px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 23px; }
 h1 { font-size: clamp(31px, 3.4vw, 42px); line-height: 1.18; letter-spacing: -.025em; }
@@ -194,6 +195,19 @@ input::placeholder { color: #5c7082; }
 .transaction-actions { display: flex; flex-wrap: wrap; justify-content: start; gap: 4px; }
 .transaction-detail { grid-column: 2; text-align: right; }
 .opening-note { display: block; color: var(--muted); white-space: pre-wrap; }
+.receipt-details > summary { display: flex; align-items: center; justify-content: center; margin-inline-start: auto; width: 32px; min-height: 32px; color: var(--muted); cursor: pointer; list-style: none; }
+.receipt-details > summary::-webkit-details-marker { display: none; }
+.receipt-details > summary svg { width: 18px; height: 18px; }
+.receipt-details:not([open]) > summary svg:last-child,
+.receipt-details[open] > summary svg:first-child,
+.receipt-payment:not([open]) .receipt-eye svg:last-child,
+.receipt-payment[open] .receipt-eye svg:first-child { display: none; }
+.receipt-payment > summary { width: fit-content; max-width: 100%; gap: 7px; color: var(--ink); }
+.receipt-payment > summary strong { white-space: nowrap; }
+.receipt-eye { flex: none; }
+.receipt-payment > summary .receipt-eye svg { width: 16px; height: 16px; transform: scaleY(.75); }
+.receipt-payment > summary:focus-visible { outline: 2px solid #08675f; outline-offset: 3px; border-radius: 6px; }
+.receipt-payment .receipt-note { margin-top: 4px; padding: 5px 8px; border-radius: 6px; background: #f3f8f7; font-size: .9em; }
 .edit-chip { display: inline-grid; place-items: center; padding: 2px 6px; min-width: 34px; min-height: 32px; border: 1px solid #bfd9d3; border-radius: 6px; background: #e8f5f1; color: #07685e; }
 .edit-chip svg { width: 16px; height: 16px; }
 .danger-outline { color: #a23732; border-color: #e7c5c1; background: #fff5f4; }
@@ -238,6 +252,16 @@ input::placeholder { color: #5c7082; }
 #admin-plans .admin-record > form, #admin-new-plan { padding: 0 12px 12px; }
 .account-panel { margin-top: 12px; padding: clamp(12px, 3vw, 22px); }
 .account-panel h2 { margin-bottom: 10px; }
+.activity-heading { display: flex; align-items: flex-end; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.activity-heading h2 { margin: 0; }
+.activity-heading label { display: grid; gap: 4px; }
+.activity-heading input { min-height: 40px; }
+.activity-tabs button { white-space: normal; overflow-wrap: anywhere; }
+.activity-collection { display: grid; gap: 4px; padding: 12px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 8px; }
+.activity-collection strong { font-size: 1.3rem; }
+.activity-counts { margin: 8px 0 0; }
+.activity-counts div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); padding: 7px 0; }
+.activity-counts dd { margin: 0; font-weight: 700; }
 .account-panel form { display: grid; gap: 10px; margin-top: 12px; }
 .account-panel form > .primary, .account-panel form > .action-button { justify-self: start; }
 .auth-panel form > .primary { justify-self: stretch; }
@@ -344,7 +368,11 @@ dialog label { margin-top: 12px; }
   .brand-mark svg { width: 20px; height: 20px; }
   nav button > [data-icon] { display: none; }
   nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-  nav:has(#open-account:not([hidden])) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sidebar { position: relative; }
+  .brand { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  #open-account { position: absolute; inset-block-start: 9px; inset-inline-end: 10px; width: 44px; height: 44px; border-radius: 50%; background: #234b58; }
+  #open-account .account-nav-label { display: none; }
+  #open-account .account-avatar { display: grid; place-items: center; }
   nav button { justify-content: center; text-align: center; min-height: 44px; font-size: 14px; padding: 4px; }
   nav button[aria-current="page"] { box-shadow: inset 0 -2px #67dbc3; }
   main { padding: 12px 10px 26px; }

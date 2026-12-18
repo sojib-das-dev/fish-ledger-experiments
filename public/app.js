@@ -1,10 +1,12 @@
 import { createOfflineLedger } from './offline.js';
+import { receiptDisclosure } from './receipt-details.js';
 import { units } from './ledger-values.js';
 
 const icons = {
   fish: 'M6 12c2-4 5-6 8-6 4 0 7 3 8 6-1 3-4 6-8 6-3 0-6-2-8-6ZM6 12 2 8v8l4-4Zm11-1h.01',
   grid: 'M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z',
   wallet: 'M19 8V6a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h14v9H6a3 3 0 0 1-3-3V7m17 6h-5v3h5',
+  profile: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
   users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-3-12a4 4 0 0 1 0 8M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
   calendar: 'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16',
   basket: 'M3 10h18l-2 10H5L3 10Zm4 0 4-6m6 6-4-6m-4 9v4m6-4v4',
@@ -266,11 +268,13 @@ function historyDetail(item) {
     '<button type="button" class="edit-chip danger-outline" data-action="delete-entry" data-entry="' +
     item.id + '" title="' + deleteLabel + '" aria-label="' + deleteLabel + '">' + icon('trash') + '</button></span>';
   const note = item.kind === 'opening' && item.note ? '<span class="opening-note">' + escape(item.note) + '</span>' : '';
-  const receipt = item.receiverName ? '<span class="opening-note">গ্রহণ করেছেন ' + escape(item.receiverName) +
-    (item.receivedAt ? ' · রেকর্ড হয়েছে ' + escape(new Date(item.receivedAt).toLocaleString('bn-BD', { timeZone: 'Asia/Dhaka' })) : '') + '</span>' : '';
-  return '<div class="transaction-row">' + actions + '<span class="transaction-detail"><strong>' + escape(title) + '</strong>' + amount +
-    '<strong class="' + (item.kind === 'payment' ? 'paid' : '') + '">' + money(item.amount) +
-    '</strong>' + note + receipt + '</span></div>';
+  const receipt = item.receiverName || item.receivedAt ? receiptDisclosure([
+    item.receiverName && 'গ্রহণ করেছেন ' + item.receiverName,
+    item.receivedAt && 'রেকর্ড হয়েছে ' + new Date(item.receivedAt).toLocaleString('bn-BD', { timeZone: 'Asia/Dhaka' }),
+  ].filter(Boolean).join(' · '), { label: title, amount: money(item.amount) }) : '';
+  const transaction = receipt || '<strong>' + escape(title) + '</strong>' + amount +
+    '<strong class="' + (item.kind === 'payment' ? 'paid' : '') + '">' + money(item.amount) + '</strong>' + note;
+  return '<div class="transaction-row">' + actions + '<div class="transaction-detail">' + transaction + '</div></div>';
 }
 
 function closingBalance(balance, inline) {

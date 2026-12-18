@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { auditFields, offlineRequestHash } from './ledger-model.js';
+import { activityWindow, auditFields, offlineRequestHash } from './ledger-model.js';
 import { AccessError, createAccounts } from './accounts.js';
 import { mutationVersion } from './public/sync-model.js';
 import { requireValue, name, date, units, saleAmounts, mobileNumber, ledgerNote, today } from './public/ledger-values.js';
@@ -66,6 +66,10 @@ export function createLedger(file) {
     for (const [column, type] of [['receiver_id', 'INTEGER REFERENCES accounts(id)'], ['receiver_name', 'TEXT'], ['received_at', 'TEXT']]) {
       if (!entryColumns.has(column)) db.exec('ALTER TABLE entries ADD COLUMN ' + column + ' ' + type);
     }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS entries_receiver_day ON entries(shop_id, receiver_id, day) WHERE kind = 'payment';
+      CREATE INDEX IF NOT EXISTS audit_actor_time ON audit_events(shop_id, actor_id, created_at);
+    `);
     for (const [table, columns] of Object.entries(auditFields)) {
       const snapshot = (row) => 'json_object(' + columns.map((column) => "'" + column + "', " + row + '.' + column).join(', ') + ')';
       for (const [operation, row, before, after] of [
@@ -213,6 +217,18 @@ export function createLedger(file) {
       receiver?.id ?? null, receiver?.name ?? null, receiver ? new Date().toISOString() : null);
     return { id: Number(result.lastInsertRowid) };
   }
+  function moderatorActivity(shop, actorId, day) {
+    const [start, end] = activityWindow(day);
+    return atomic(() => {
+      const collection = db.prepare(`SELECT COALESCE(SUM(amount), 0) AS amount, COUNT(*) AS count
+        FROM entries WHERE shop_id = ? AND receiver_id = ? AND day = ? AND kind = 'payment'`).get(shop, actorId, day);
+      const activity = db.prepare(`SELECT resource, action, COUNT(*) AS count FROM audit_events
+        WHERE shop_id = ? AND actor_id = ? AND created_at >= ? AND created_at < ?
+        GROUP BY resource, action ORDER BY resource, action`).all(shop, actorId, start, end);
+      return { day, collection, activity };
+    }, false);
+  }
+
   function dashboard(shop, value) {
     const day = date(value);
     const buyers = db.prepare(`
@@ -330,5 +346,5 @@ export function createLedger(file) {
       return result;
     });
   }
-  return { accounts, asUser, shops, addShop, addBuyer, setBuyerPhone, updateBuyer, addEntry, updateSale, updatePayment, deleteSale, deletePayment, deleteBuyer, addDebt, updateDebt, payDebt, deleteDebt, dashboard, history, offlineSnapshot, offlineWrite, close: () => db.close() };
+  return { accounts, asUser, shops, addShop, addBuyer, setBuyerPhone, updateBuyer, addEntry, updateSale, updatePayment, deleteSale, deletePayment, deleteBuyer, addDebt, updateDebt, payDebt, deleteDebt, dashboard, history, moderatorActivity, offlineSnapshot, offlineWrite, close: () => db.close() };
 }

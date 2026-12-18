@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AuthForms, GoogleLink, date } from './account-forms';
+import { AuthForms, date } from './account-forms';
 import OwnerDashboard from './owner-dashboard';
 import SuperDashboard from './super-dashboard';
 import LedgerRuntime from './ledger-runtime';
@@ -45,22 +45,14 @@ export default function AccountPanel() {
     try { current = await request('auth/session'); }
     catch (error) { report(error.message, true); }
 
-    const url = new URL(window.location.href);
-    const googleResult = url.searchParams.get('google');
-    if (googleResult) {
-      url.searchParams.delete('google');
-      window.history.replaceState(window.history.state, '', url);
-    }
-
     setSession(current ?? null);
     const activeUser = current?.user;
     const canOpenLedger = current?.available && activeUser && activeUser.role !== 'super';
-    const showAccount = !canOpenLedger || googleResult === 'linked' || googleResult === 'failed';
-    setVisible(showAccount);
-    if (showAccount) showAccountScreen(true);
-    if (googleResult === 'linked') report('Google অ্যাকাউন্ট যুক্ত হয়েছে।');
-    if (googleResult === 'failed') report('Google দিয়ে এগোনো যায়নি। মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করে Google অ্যাকাউন্ট যুক্ত করুন।', true);
-    if (!canOpenLedger) return null;
+    setVisible(!canOpenLedger);
+    if (!canOpenLedger) {
+      showAccountScreen(true);
+      return null;
+    }
     byId('open-account').hidden = false;
     byId('business-name').textContent = current.workspace.business;
     byId('proprietor-name').textContent = 'প্রোপাইটর - ' + current.workspace.proprietor;
@@ -153,10 +145,9 @@ export default function AccountPanel() {
       </header>
       <p id="account-status" className={'form-status' + (status.error ? ' error' : '')} role="status" hidden={!status.message}>{status.message}</p>
       <div id="account-content">
-        {api && user && session?.googleEnabled && <GoogleLink {...{ api, run, user }} />}
-        {api && (!user ? <AuthForms {...{ api, run }} googleEnabled={session?.googleEnabled} /> : superAdmin ?
+        {api && (!user ? <AuthForms {...{ api, run }} /> : superAdmin ?
           <SuperDashboard {...{ api, run, data, refresh }} /> : workspace &&
-          <OwnerDashboard {...{ api, run, session, data, refresh, appendAudit }} />)}
+          <OwnerDashboard {...{ api, run, session, data, refresh, appendAudit, visible }} />)}
       </div>
     </main>
     <LedgerRuntime initializeAccount={initializeAccount} openAccount={() => setScreen(true)} />

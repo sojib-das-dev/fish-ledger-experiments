@@ -1,3 +1,6 @@
+import { receiptDisclosure, splitAuditReceipt } from './receipt-details.js';
+import { today } from './ledger-values.js';
+
 const byId = (id) => document.getElementById(id);
 const content = byId('account-content');
 const status = byId('account-status');
@@ -44,16 +47,11 @@ const mobileInput = '<label>মোবাইল নম্বর<input name="mobil
 const passwordInput = (current) => '<label>পাসওয়ার্ড<input name="password" type="password" autocomplete="' +
   (current ? 'current-password' : 'new-password') + '" maxlength="128"' + (current ? '' : ' minlength="12"') + ' required></label>';
 
-function googleForm(link = false) {
-  return '<form data-action="' + (link ? 'google-link' : 'google') + '"><button class="action-button" type="submit">' +
-    (link ? 'Google অ্যাকাউন্ট যুক্ত করুন' : 'Sign in with Google') + '</button></form>';
-}
-
-function showAuth(googleEnabled = false) {
+function showAuth() {
   showAccount('আড়ৎ হিসাব', 'নিজের আড়তের খাতা খুলুন');
   content.innerHTML = `<section class="panel account-panel auth-panel">
     <form data-action="login">${mobileInput}${passwordInput(true)}<button class="primary" type="submit">লগইন করুন</button></form>
-    ${googleEnabled ? googleForm() : '<button class="action-button" type="button" disabled>Sign in with Google</button>'}</section>`;
+    </section>`;
 }
 
 function permissionFields(values = []) {
@@ -71,10 +69,17 @@ function subscription(workspace, available) {
     <div><dt>মেয়াদ শেষ</dt><dd>${date(workspace.expires)}</dd></div></dl></section>`;
 }
 
+function auditSnapshot(json, title) {
+  if (!json) return '';
+  const { record, receipt } = splitAuditReceipt(json);
+  return '<h3>' + title + '</h3><pre>' + escape(JSON.stringify(record, null, 2)) + '</pre>' +
+    (receipt ? receiptDisclosure(receipt) : '');
+}
+
 function auditRows(rows) {
   return rows.map((row) => `<details class="account-record"><summary>${escape(labels[row.resource] ?? row.resource)} #${numbers.format(row.record_id)} · ${escape(labels[row.action] ?? row.action)} · ${escape(row.actorName ?? '')} · ${time(row.created_at)}</summary>
-    ${row.before_json ? '<h3>আগের তথ্য</h3><pre>' + escape(JSON.stringify(JSON.parse(row.before_json), null, 2)) + '</pre>' : ''}
-    ${row.after_json ? '<h3>পরের তথ্য</h3><pre>' + escape(JSON.stringify(JSON.parse(row.after_json), null, 2)) + '</pre>' : ''}</details>`).join('');
+    ${auditSnapshot(row.before_json, 'আগের তথ্য')}
+    ${auditSnapshot(row.after_json, 'পরের তথ্য')}</details>`).join('');
 }
 
 function planForm(plan) {
@@ -119,18 +124,8 @@ export async function initWorkspace(api) {
     showAuth();
     report(error.message, true);
   }
-  const { user, available, googleEnabled } = session ?? {};
+  const { user, available } = session ?? {};
   const role = user?.role === 'owner' ? 'Admin' : 'Moderator';
-  const url = new URL(location.href);
-  const googleResult = url.searchParams.get('google');
-  if (googleResult) {
-    url.searchParams.delete('google');
-    history.replaceState(history.state, '', url);
-  }
-  function reportGoogle() {
-    if (googleResult === 'linked') report('Google অ্যাকাউন্ট যুক্ত হয়েছে।');
-    if (googleResult === 'failed') report('Google দিয়ে এগোনো যায়নি। আগে মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করে Google অ্যাকাউন্ট যুক্ত করুন।', true);
-  }
   let { workspace } = session ?? {};
   let checkingSession = false;
   let adminWorkspaces = [];
@@ -173,18 +168,65 @@ export async function initWorkspace(api) {
     }
   }
 
-  function showGoogleLink() {
-    if (!googleEnabled) return;
-    content.insertAdjacentHTML('afterbegin', '<section class="panel account-panel"><h2>Google সাইন ইন</h2>' +
-      (user.googleLinked ? '<p class="field-note">Google অ্যাকাউন্ট যুক্ত আছে।</p>' : googleForm(true)) + '</section>');
+  let activityModerators = [];
+  let activityModerator;
+  let activityDay = today();
+  let activityRequest = 0;
+
+  function renderActivity() {
+    const admin = user.role === 'owner';
+    if (!activityModerators.some(({ id }) => id === activityModerator)) activityModerator = activityModerators[0]?.id;
+    const tabs = admin && activityModerators.length ?
+      '<div class="entry-tabs activity-tabs" role="group" aria-label="মডারেটর বাছুন">' +
+      activityModerators.map(({ id, name, mobile }) => '<button type="button" aria-pressed="' + (id === activityModerator) +
+        '" data-activity-moderator="' + id + '">' + escape(name) +
+        (activityModerators.some((item) => item.id !== id && item.name === name) ? ' · ' + escape(mobile) : '') + '</button>').join('') +
+      '</div>' : '';
+    content.insertAdjacentHTML('beforeend', '<section class="panel account-panel" aria-labelledby="moderator-activity-title">' +
+      '<header class="activity-heading"><h2 id="moderator-activity-title">' +
+      (admin ? 'মডারেটরদের দৈনিক হিসাব' : 'আমার দৈনিক কার্যক্রম') + '</h2>' +
+      (activityModerator ? '<label>তারিখ<input id="activity-day" type="date" value="' + escape(activityDay) + '" max="' + today() + '"></label>' : '') +
+      '</header>' + tabs + '<div id="activity-results" aria-live="polite"></div></section>');
+    return loadActivity();
+  }
+
+  async function loadActivity() {
+    const node = byId('activity-results');
+    if (!node || byId('account-main').hidden) return;
+    const request = ++activityRequest;
+    if (!activityModerator) {
+      node.innerHTML = '<p class="empty">এখনো কোনো মডারেটর যোগ করা হয়নি।</p>';
+      return;
+    }
+    node.textContent = 'হিসাব লোড হচ্ছে…';
+    try {
+      const target = user.role === 'owner' ? '/' + activityModerator : '';
+      const summary = await api('profile/activity' + target + '?day=' + encodeURIComponent(activityDay));
+      if (request !== activityRequest) return;
+      node.innerHTML = '<div class="activity-collection"><span>খাতার তারিখ অনুযায়ী মোট জমা</span><strong>' +
+        money(summary.collection.amount) + '</strong><small>' + numbers.format(summary.collection.count) + 'টি জমা</small></div>' +
+        '<h3>এই দিনের কার্যক্রম</h3>' + (summary.activity.length ?
+          '<dl class="activity-counts">' + summary.activity.map(({ resource, action, count }) =>
+            '<div><dt>' + escape(labels[resource] ?? resource) + ' · ' + escape(labels[action] ?? action) +
+            '</dt><dd>' + numbers.format(count) + '</dd></div>').join('') + '</dl>' :
+          '<p class="field-note">এই দিনে কোনো কার্যক্রম নেই।</p>');
+    } catch (error) {
+      if (request === activityRequest) node.textContent = error.message;
+    }
   }
 
   async function ownerScreen() {
     showAccount(workspace.business, user.name + ' · ' + role);
     content.innerHTML = subscription(workspace, available);
-    showGoogleLink();
-    if (!available || user.role !== 'owner') return;
+    if (!available) return;
+    if (user.role === 'assistant') {
+      activityModerators = [user];
+      await renderActivity();
+      return;
+    }
     const [assistants, audit] = await Promise.all([api('owner/assistants'), api('owner/audit')]);
+    activityModerators = assistants;
+    renderActivity();
     content.insertAdjacentHTML('beforeend', `<section class="panel account-panel"><h2>মডারেটর (${numbers.format(assistants.length)}/২)</h2>
       ${assistants.map((assistant) => `<details class="account-record"><summary>${pencil}${escape(assistant.name)} · ${escape(assistant.mobile)} · ${assistant.active ? 'সক্রিয়' : 'বন্ধ'}</summary>
         <form data-action="assistant-update" data-id="${assistant.id}">${permissionFields(assistant.permissions)}
@@ -258,7 +300,6 @@ export async function initWorkspace(api) {
           <span class="admin-record-plan">${numbers.format(plan.days)} দিন</span><strong>${money(plan.price)}</strong>
           <span class="admin-badge" data-status="${plan.active ? 'active' : 'suspended'}">${plan.active ? 'সক্রিয়' : 'বন্ধ'}</span></summary>${planForm(plan)}</details>`).join('')}
       </section>`;
-    showGoogleLink();
     byId('admin-sort').value = adminView.sort;
     syncAdminNavigation();
     renderAdminWorkspaces(open);
@@ -268,6 +309,13 @@ export async function initWorkspace(api) {
   content.addEventListener('click', async (event) => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
+    if (button.dataset.activityModerator) {
+      activityModerator = Number(button.dataset.activityModerator);
+      content.querySelectorAll('[data-activity-moderator]').forEach((tab) =>
+        tab.setAttribute('aria-pressed', String(tab === button)));
+      await loadActivity();
+      return;
+    }
     if (button.dataset.adminFilter) {
       adminView.tab = 'workspaces';
       adminView.filter = button.dataset.adminFilter;
@@ -307,7 +355,15 @@ export async function initWorkspace(api) {
       renderAdminWorkspaces();
     }
   });
+  document.addEventListener('ledger-sync', loadActivity);
+  window.addEventListener('online', loadActivity);
   content.addEventListener('change', (event) => {
+    if (event.target.id === 'activity-day') {
+      activityDay = event.target.value || today();
+      event.target.value = activityDay;
+      loadActivity();
+      return;
+    }
     if (event.target.id === 'admin-sort') {
       adminView.sort = event.target.value;
       renderAdminWorkspaces();
@@ -327,11 +383,6 @@ export async function initWorkspace(api) {
     button.disabled = true;
     report('');
     try {
-      if (action === 'google' || action === 'google-link') {
-        const { url } = await api('auth/' + action, {});
-        location.assign(url);
-        return;
-      }
       if (action === 'login') {
         await api('auth/login', data);
         location.reload();
@@ -353,8 +404,7 @@ export async function initWorkspace(api) {
   });
 
   if (!user) {
-    if (session) showAuth(googleEnabled);
-    reportGoogle();
+    if (session) showAuth();
     return null;
   }
   if (workspace) {
@@ -364,8 +414,7 @@ export async function initWorkspace(api) {
     window.addEventListener('pageshow', (event) => { if (event.persisted) syncWorkspace(); });
     document.addEventListener('visibilitychange', syncWorkspace);
   }
-  if (!available || user.role === 'super') { await renderPanel(); reportGoogle(); return null; }
-  if (googleResult === 'linked' || googleResult === 'failed') { await renderPanel(); reportGoogle(); }
+  if (!available || user.role === 'super') { await renderPanel(); return null; }
   byId('business-name').textContent = workspace.business;
   byId('proprietor-name').textContent = 'প্রোপাইটর - ' + workspace.proprietor;
   showWorkspacePlan();

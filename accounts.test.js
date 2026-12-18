@@ -187,6 +187,25 @@ async function verifyWorkspaceBackend(t, mongo = false) {
     assert.equal(dashboard.buyers.find((item) => item.id === buyer.id).balance, balance);
     assert.equal(dashboard.totalPayments, statement.filter((item) => item.kind === 'payment').reduce((sum, item) => sum + item.amount, 0));
   }
+  const activityPath = 'profile/activity';
+  const assistantPath = activityPath + '/' + assistant.id;
+  const secondId = (await get('auth/session', 200, secondAssistant)).user.id;
+  const secondPath = activityPath + '/' + secondId;
+  await get(activityPath, 401);
+  await get(activityPath, 403, owner);
+  await get(secondPath, 403, assistantSession);
+  await get(assistantPath, 404, other);
+  await get(assistantPath + '?day=2099-01-01', 400, owner);
+  const firstReport = await get(assistantPath, 200, owner);
+  assert.equal(firstReport.day, today());
+  assert.deepEqual(firstReport.collection, { amount: 10000, count: 1 });
+  assert.deepEqual(await get(activityPath, 200, assistantSession), firstReport);
+  assert.ok(firstReport.activity.some((row) => row.resource === 'entries' && row.action === 'insert' && row.count === 1));
+  assert.ok(firstReport.activity.some((row) => row.resource === 'account' && row.action === 'login'));
+  assert.deepEqual((await get(secondPath, 200, owner)).collection, { amount: 0, count: 0 });
+  assert.deepEqual(await get(secondPath + '?day=2000-01-01', 200, owner), {
+    day: '2000-01-01', collection: { amount: 0, count: 0 }, activity: [],
+  });
   await checkBuyerBalance(40000);
   assert.equal(payment.receiverId, assistant.id);
   assert.equal(payment.receiverName, 'সহকারী');
@@ -195,6 +214,9 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   await patch(root + 'entries/' + payment.id, 400, { kind: 'opening', amount: '120' }, assistantSession);
   await patch(root + 'entries/' + payment.id, 200, { kind: 'payment', amount: '120' }, owner);
   await checkBuyerBalance(38000);
+  const correctedReport = await get(assistantPath, 200, owner);
+  assert.deepEqual(correctedReport.collection, { amount: 12000, count: 1 });
+  assert.deepEqual(correctedReport.activity, firstReport.activity, 'Admin edits are not attributed to the Moderator');
   const history = await get(root + 'history/' + buyer.id, 200, owner);
   assert.equal(history.find((item) => item.id === payment.id).receiverId, assistant.id);
   const audit = await get('owner/audit', 200, owner);
@@ -206,6 +228,8 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   assert.ok(audit.every((row) => row.shop_id === user.shopId));
   await patch('owner/assistants/' + assistant.id, 200, { active: false }, owner);
   await get(root + 'dashboard?day=' + today(), 401, assistantSession);
+  await get(activityPath, 401, assistantSession);
+  assert.deepEqual((await get(assistantPath, 200, owner)).collection, { amount: 12000, count: 1 });
   await request('owner/assistants/' + assistant.id, 200, { cookie: owner, method: 'DELETE', body: {} });
   await post('owner/assistants', 201, { ...baseAssistant, mobile: thirdMobile }, owner);
   assert.equal((await get(root + 'history/' + buyer.id, 200, owner)).find((item) => item.id === payment.id).receiverName, 'সহকারী');
@@ -213,6 +237,7 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   if (!mongo) await ledger.accounts.bootstrap({ name: 'সুপার অ্যাডমিন', mobile: '01900000009', password });
   const { session: superSession } = await post('auth/login', 200, { mobile: '01900000009', password });
   await get(root + 'dashboard?day=' + today(), 404, superSession);
+  await get(secondPath, 403, superSession);
   const shops = await get('super/workspaces', 200, superSession);
   assert.equal(shops.length, 2);
   const fields = { business: 'নতুন গ্রাহকের আড়ৎ', proprietor: 'নতুন গ্রাহক', mobile: '01900000008', password };
@@ -230,6 +255,8 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   await patch('super/workspaces/' + user.shopId, 200, { active: false }, superSession);
   assert.equal((await get(root + 'dashboard?day=' + today(), 403, owner)).code, 'workspace_unavailable');
   assert.equal((await get('owner/audit', 403, owner)).code, 'workspace_unavailable');
+  await get(secondPath, 403, owner);
+  await get(activityPath, 403, secondAssistant);
   for (const session of [owner, secondAssistant]) {
     const paused = await get('auth/session', 200, session);
     assert.equal(paused.available, false);
@@ -255,6 +282,13 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   await get(root + 'dashboard?day=' + today(), 200, secondAssistant);
   await request(root + 'entries/' + payment.id, 200, { cookie: owner, method: 'DELETE', body: { kind: 'payment', confirmation: 'confirm' } });
   await checkBuyerBalance(50000);
+  const { json: secondDeposit } = await post(root + 'entries', 201,
+    { buyerId: buyer.id, day: today(), kind: 'payment', amount: '42.35' }, secondAssistant);
+  const secondReport = await get(secondPath + '?day=' + today(), 200, owner);
+  assert.deepEqual(secondReport.collection, { amount: 4235, count: 1 });
+  assert.deepEqual(secondReport, await get(activityPath, 200, secondAssistant));
+  await request(root + 'entries/' + secondDeposit.id, 200, { cookie: owner, method: 'DELETE', body: { kind: 'payment', confirmation: 'confirm' } });
+  assert.deepEqual((await get(secondPath, 200, owner)).collection, { amount: 0, count: 0 });
 
   if (mongo) {
     assert.equal(await db.collection('subscription_renewals').countDocuments({ reference: renewal.reference }), 1);
@@ -352,13 +386,18 @@ test('offline sync is isolated, retries are idempotent, and concurrent edits are
   const { id: shop } = ledger.addShop({ name: 'নমুনা আড়ৎ' });
   const accountId = await ledger.accounts.bootstrap({ business: 'নমুনা আড়ৎ', proprietor: 'মালিক', mobile: '01900000001', password }, shop);
   const { id: buyerId } = ledger.addBuyer(shop, { name: 'পরীক্ষার পাইকার', market: 'বাজার' });
-  const server = createLedgerServer({ ledger, google: null });
+  const server = createLedgerServer({ ledger });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); ledger.close(); });
   const base = 'http://127.0.0.1:' + server.address().port + '/api/';
   const headers = { 'Content-Type': 'application/json' };
   const login = await fetch(base + 'auth/login', { method: 'POST', headers, body: JSON.stringify({ mobile: '01900000001', password }) });
   assert.equal(login.status, 200);
+  const profile = await fetch(base + 'auth/session').then((response) => response.json());
+  assert.equal(profile.googleEnabled, false);
+  assert.equal((await fetch(base + 'auth/google', { method: 'POST', headers, body: '{}' })).status, 404);
+  assert.equal((await fetch(base + 'auth/google-link', { method: 'POST', headers, body: '{}' })).status, 404);
+  assert.equal((await fetch(base + 'auth/google-callback')).status, 404);
   const endpoint = base + 'shops/' + shop + '/offline';
   assert.equal((await fetch(endpoint)).status, 401);
   headers.Cookie = login.headers.get('set-cookie').split(';')[0];

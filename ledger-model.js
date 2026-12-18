@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 
+export function activityWindow(day) {
+  const start = Date.parse(day + 'T00:00:00+06:00');
+  return [new Date(start).toISOString(), new Date(start + 86400000).toISOString()];
+}
+
 export const auditFields = {
   buyers: ['name', 'market', 'phone'],
   debts: ['name', 'day', 'amount', 'note'],

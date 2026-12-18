@@ -9,7 +9,7 @@ const publicDir = new URL('public/', web);
 const output = new URL('out/', web);
 const assets = [
   'app.js', 'demo.js', 'dues-pdf.js', 'ledger-values.js', 'offline.js',
-  'style.css', 'sw.js', 'sync-model.js', 'workspace.js',
+  'receipt-details.js', 'style.css', 'sw.js', 'sync-model.js', 'workspace.js',
 ];
 
 await mkdir(publicDir, { recursive: true });

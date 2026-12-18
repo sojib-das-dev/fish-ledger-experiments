@@ -13,7 +13,7 @@ export default function LedgerSidebar() {
         <button type="button" data-view="daily" aria-current="page"><span data-icon="grid"></span>দিনের হিসাব</button>
         <button type="button" data-view="dues"><span data-icon="wallet"></span>বাকি তালিকা</button>
         <button type="button" data-view="debts"><span data-icon="cash"></span>দেনা সমূহ</button>
-        <button type="button" id="open-account" onClick={ledgerAction('openAccount')} hidden><span data-icon="users"></span>অ্যাকাউন্ট</button>
+        <button type="button" id="open-account" aria-label="অ্যাকাউন্ট" onClick={ledgerAction('openAccount')} hidden><span data-icon="users" aria-hidden="true"></span><span data-icon="profile" className="account-avatar" aria-hidden="true"></span><span className="account-nav-label">অ্যাকাউন্ট</span></button>
       </nav>
       <div id="offline-controls" className="offline-controls" hidden>
         <p id="offline-state" role="status" aria-live="polite"></p>

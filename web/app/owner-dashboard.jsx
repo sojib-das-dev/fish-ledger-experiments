@@ -1,5 +1,7 @@
-import { Fragment, useState } from 'react';
-import { AccountForm, Mobile, Password, date, numbers, time } from './account-forms';
+import { Fragment, useEffect, useState } from 'react';
+import { receiptEyePaths, splitAuditReceipt } from '../../public/receipt-details.js';
+import { today } from '../../public/ledger-values.js';
+import { AccountForm, Mobile, Password, date, money, numbers, time } from './account-forms';
 
 const permissions = {
   sales: 'মাছ বিক্রি', payments: 'টাকা জমা', buyers: 'পাইকার যোগ', debts: 'দেনা যোগ', corrections: 'সংশোধন ও মোছা',
@@ -35,6 +37,15 @@ function Subscription({ workspace, available }) {
   </section>;
 }
 
+function AuditSnapshot({ json, title }) {
+  if (!json) return null;
+  const { record, receipt } = splitAuditReceipt(json);
+  return <><h3>{title}</h3><pre>{JSON.stringify(record, null, 2)}</pre>
+    {receipt && <details className="receipt-details"><summary aria-label="রেকর্ডের বিস্তারিত">
+      {receiptEyePaths.map((path) => <svg key={path} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d={path} /></svg>)}</summary>
+      <span className="opening-note">{receipt}</span></details>}</>;
+}
+
 function Audit({ rows, more, api, run, appendAudit }) {
   const [loading, setLoading] = useState(false);
   async function loadMore() {
@@ -47,15 +58,73 @@ function Audit({ rows, more, api, run, appendAudit }) {
       {rows.length === 0 && <p className="field-note">এখনো কোনো কার্যক্রম নেই।</p>}
       {rows.map((row) => <details className="account-record" key={row.id}>
         <summary>{labels[row.resource] ?? row.resource} #{numbers.format(row.record_id)} · {labels[row.action] ?? row.action} · {row.actorName ?? ''} · {time(row.created_at)}</summary>
-        {row.before_json && <><h3>আগের তথ্য</h3><pre>{JSON.stringify(JSON.parse(row.before_json), null, 2)}</pre></>}
-        {row.after_json && <><h3>পরের তথ্য</h3><pre>{JSON.stringify(JSON.parse(row.after_json), null, 2)}</pre></>}
+        <AuditSnapshot json={row.before_json} title="আগের তথ্য" />
+        <AuditSnapshot json={row.after_json} title="পরের তথ্য" />
       </details>)}
     </div>
     <button className="action-button" type="button" data-more-audit={rows.at(-1)?.id ?? ''} hidden={!more} disabled={loading} onClick={loadMore}>আরও দেখুন</button>
   </section>;
 }
 
-export default function OwnerDashboard({ session, data, api, run, refresh, appendAudit }) {
+function ModeratorActivity({ user, assistants, api, visible }) {
+  const [selected, setSelected] = useState(null);
+  const [day, setDay] = useState(today);
+  const [result, setResult] = useState(null);
+  const admin = user.role === 'owner';
+  const moderator = admin ? assistants.find(({ id }) => id === selected) ?? assistants[0] : user;
+  const path = moderator ? 'profile/activity' + (admin ? '/' + moderator.id : '') + '?day=' + encodeURIComponent(day) : '';
+  useEffect(() => {
+    if (!visible || !path) return;
+    let active = true;
+    async function load() {
+      try {
+        const summary = await api(path);
+        if (active) setResult({ path, summary });
+      } catch (error) {
+        if (active) setResult({ path, error: error.message });
+      }
+    }
+    load();
+    document.addEventListener('ledger-sync', load);
+    window.addEventListener('online', load);
+    return () => {
+      active = false;
+      document.removeEventListener('ledger-sync', load);
+      window.removeEventListener('online', load);
+    };
+  }, [api, path, visible]);
+
+  const current = result?.path === path ? result : null;
+  return <section className="panel account-panel" aria-labelledby="moderator-activity-title">
+    <header className="activity-heading">
+      <h2 id="moderator-activity-title">{admin ? 'মডারেটরদের দৈনিক হিসাব' : 'আমার দৈনিক কার্যক্রম'}</h2>
+      {moderator && <label>তারিখ<input type="date" value={day} max={today()}
+        onChange={(event) => setDay(event.target.value || today())} /></label>}
+    </header>
+    {admin && assistants.length > 0 && <div className="entry-tabs activity-tabs" role="group" aria-label="মডারেটর বাছুন">
+      {assistants.map(({ id, name, mobile }) => <button key={id} type="button" aria-pressed={id === moderator?.id}
+        onClick={() => setSelected(id)}>{name}{assistants.some((item) => item.id !== id && item.name === name) ? ' · ' + mobile : ''}</button>)}
+    </div>}
+    <div aria-live="polite">
+      {!moderator ? <p className="empty">এখনো কোনো মডারেটর যোগ করা হয়নি।</p> :
+        current?.error ? <p className="form-status error">{current.error}</p> :
+        !current?.summary ? <p className="field-note">হিসাব লোড হচ্ছে…</p> :
+        <>
+          <div className="activity-collection"><span>খাতার তারিখ অনুযায়ী মোট জমা</span>
+            <strong>{money(current.summary.collection.amount)}</strong>
+            <small>{numbers.format(current.summary.collection.count)}টি জমা</small>
+          </div>
+          <h3>এই দিনের কার্যক্রম</h3>
+          {current.summary.activity.length === 0 ? <p className="field-note">এই দিনে কোনো কার্যক্রম নেই।</p> :
+            <dl className="activity-counts">{current.summary.activity.map(({ resource, action, count }) =>
+              <div key={resource + ':' + action}><dt>{labels[resource] ?? resource} · {labels[action] ?? action}</dt>
+                <dd>{numbers.format(count)}</dd></div>)}</dl>}
+        </>}
+    </div>
+  </section>;
+}
+
+export default function OwnerDashboard({ session, data, api, run, refresh, appendAudit, visible }) {
   function saveAssistant(fields, id) {
     return run(async () => {
       const request = { ...Object.fromEntries(fields), active: fields.has('active'), permissions: fields.getAll('permission') };
@@ -75,6 +144,8 @@ export default function OwnerDashboard({ session, data, api, run, refresh, appen
 
   return <>
     <Subscription workspace={session.workspace} available={session.available} />
+    {session.available && (session.user.role === 'assistant' || data) &&
+      <ModeratorActivity user={session.user} assistants={data?.assistants ?? []} api={api} visible={visible} />}
     {data && <Fragment key={data.revision}>
       <section className="panel account-panel"><h2>মডারেটর ({numbers.format(data.assistants.length)}/২)</h2>
         {data.assistants.map((assistant) => <details className="account-record" key={assistant.id}>

@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { isIP } from 'node:net';
 import { createLedger, InputError, today } from './ledger.js';
+import { date } from './public/ledger-values.js';
 import { AccessError } from './accounts.js';
-import { googleSignIn } from './google-sign-in.js';
 
 function seedDemo(ledger) {
     if (ledger.shops().length) return;
@@ -38,6 +38,7 @@ const assets = {
   '/': ['index.html', 'text/html'],
   '/style.css': ['style.css', 'text/css'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/receipt-details.js': ['receipt-details.js', 'text/javascript'],
   '/workspace.js': ['workspace.js', 'text/javascript'],
   '/ledger-values.js': ['ledger-values.js', 'text/javascript'],
   '/demo.js': ['demo.js', 'text/javascript'],
@@ -68,7 +69,7 @@ async function readInput(request, limit = 16000) {
   return input;
 }
 
-export function createLedgerRequestListener({ ledger, workspaceLedger = ledger, demo = false, port, publicOrigin, trustProxy = false, google = googleSignIn() }) {
+export function createLedgerRequestListener({ ledger, workspaceLedger = ledger, demo = false, port, publicOrigin, trustProxy = false, google = null }) {
  const { accounts } = ledger;
  const external = publicOrigin ? new URL(publicOrigin) : null;
  if (external && (external.protocol !== 'https:' || external.origin !== publicOrigin || demo)) {
@@ -195,6 +196,19 @@ export function createLedgerRequestListener({ ledger, workspaceLedger = ledger, 
         return json(response, 200, {});
       }
     }
+    const activity = !demo && get && url.pathname.match(/^\/api\/profile\/activity(?:\/(\d+))?$/);
+    if (activity) {
+      const target = activity[1];
+      const user = await accounts.session(session);
+      authorize(user, target === undefined ? 'assistant' : 'owner');
+      requireWorkspaceAccess(await accounts.workspace(user.shopId));
+      const moderatorId = target === undefined ? user.id : Number(target);
+      if (target !== undefined && !(await accounts.assistants(user.shopId)).some(({ id }) => id === moderatorId)) {
+        throw new AccessError(404, 'মডারেটর পাওয়া যায়নি।');
+      }
+      const day = date(url.searchParams.get('day') ?? today());
+      return json(response, 200, await workspaceLedger.moderatorActivity(user.shopId, moderatorId, day));
+    }
     const management = !demo && url.pathname.match(/^\/api\/(owner|super)\/(assistants|audit|workspaces|plans)(?:\/(\d+))?$/);
     if (management) {
       const input = get ? null : await readInput(request);
@@ -276,26 +290,22 @@ export function createLedgerServer(options) {
   return createServer(createLedgerRequestListener(options));
 }
 
-async function start() {
-  const demo = process.argv.includes('--demo');
-  const mongo = process.argv.includes('--mongo');
+export async function openLocalLedger({ demo = false, mongo = false, env = process.env } = {}) {
   if (demo && mongo) throw new Error('Choose one server mode.');
-  const port = Number(process.env.PORT || (demo ? 4173 : 4174));
-  let ledger;
   if (mongo) {
     const { openMongoBackend } = await import('./mongo-backend.js');
-    ledger = await openMongoBackend();
-  } else {
-    const data = new URL('./data/', import.meta.url);
-    mkdirSync(data, { recursive: true });
-    const file = fileURLToPath(new URL(demo ? 'demo.sqlite' : 'ledger.sqlite', data));
-    ledger = createLedger(demo ? file : process.env.FISH_LEDGER_DB || file);
+    return openMongoBackend(env);
   }
+  const data = new URL('./data/', import.meta.url);
+  mkdirSync(data, { recursive: true });
+  const file = fileURLToPath(new URL(demo ? 'demo.sqlite' : 'ledger.sqlite', data));
+  const ledger = createLedger(demo ? file : env.FISH_LEDGER_DB || file);
   if (demo) seedDemo(ledger);
-  let server;
+  return ledger;
+}
+
+export async function listenLocally(server, port, ledger) {
   try {
-    server = createLedgerServer({ ledger, demo, port, publicOrigin: process.env.FISH_LEDGER_ORIGIN,
-      trustProxy: process.env.FISH_LEDGER_TRUST_PROXY === '1' });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => {
@@ -304,9 +314,10 @@ async function start() {
       });
     });
   } catch (error) {
-    await ledger.close();
+    await ledger?.close();
     throw error;
   }
+  if (!ledger) return;
   const cleanup = setInterval(async () => {
     try { await ledger.accounts.cleanup(); }
     catch (error) { console.error('Account cleanup failed', error.name); }
@@ -317,6 +328,22 @@ async function start() {
     try { await ledger.close(); }
     catch (error) { console.error('Ledger close failed', error.name); }
   });
+}
+
+async function start() {
+  const demo = process.argv.includes('--demo');
+  const mongo = process.argv.includes('--mongo');
+  const port = Number(process.env.PORT || (demo ? 4173 : 4174));
+  const ledger = await openLocalLedger({ demo, mongo });
+  let server;
+  try {
+    server = createLedgerServer({ ledger, demo, port, publicOrigin: process.env.FISH_LEDGER_ORIGIN,
+      trustProxy: process.env.FISH_LEDGER_TRUST_PROXY === '1' });
+  } catch (error) {
+    await ledger.close();
+    throw error;
+  }
+  await listenLocally(server, port, ledger);
   console.log((mongo ? 'MongoDB' : 'Local') + ': http://' + host + ':' + server.address().port);
 }
 

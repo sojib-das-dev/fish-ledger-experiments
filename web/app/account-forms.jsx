@@ -27,26 +27,7 @@ export function AccountForm({ onAction, children, ...attributes }) {
   return <form {...attributes} onSubmit={submit}>{children(saving)}</form>;
 }
 
-function GoogleButton({ api, run, link }) {
-  return <AccountForm onAction={() => run(async () => {
-    const { url } = await api(link ? 'auth/google-link' : 'auth/google', {});
-    window.location.assign(url);
-  })}>
-    {(saving) => <button className="action-button" type="submit" disabled={saving}>
-      {link ? 'Google অ্যাকাউন্ট যুক্ত করুন' : 'Sign in with Google'}
-    </button>}
-  </AccountForm>;
-}
-
-export function GoogleLink({ api, run, user }) {
-  return <section className="panel account-panel">
-    <h2>Google সাইন ইন</h2>
-    {user.googleLinked ? <p className="field-note">Google অ্যাকাউন্ট যুক্ত আছে।</p> :
-      <GoogleButton {...{ api, run }} link />}
-  </section>;
-}
-
-export function AuthForms({ api, run, googleEnabled }) {
+export function AuthForms({ api, run }) {
   return <section className="panel account-panel auth-panel">
     <AccountForm onAction={(fields) => run(async () => {
       await api('auth/login', Object.fromEntries(fields));
@@ -54,7 +35,5 @@ export function AuthForms({ api, run, googleEnabled }) {
     })}>
       {(saving) => <><Mobile /><Password current /><button className="primary" type="submit" disabled={saving}>লগইন করুন</button></>}
     </AccountForm>
-    {googleEnabled ? <GoogleButton {...{ api, run }} /> :
-      <button className="action-button" type="button" disabled>Sign in with Google</button>}
   </section>;
 }

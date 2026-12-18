@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { AccessError, available } from './account-model.js';
 import { insertMongoRecord, lockWorkspace, seedMongoIds, seedWorkspaceLock, withMongoTransaction } from './mongo-storage.js';
-import { auditFields, offlineRequestHash } from './ledger-model.js';
+import { activityWindow, auditFields, offlineRequestHash } from './ledger-model.js';
 import { migrationCollection, migrationId, mongoEntry, readMongoOfflineSnapshot } from './mongo-ledger.js';
 import { date, ledgerNote, mobileNumber, name, requireValue, saleAmounts, today, units } from './public/ledger-values.js';
 import { mutationVersion } from './public/sync-model.js';
@@ -20,6 +20,10 @@ export async function createMongoLedger(client, db) {
 
   const context = new AsyncLocalStorage();
   await seedMongoIds(db, idTables);
+  await db.collection('entries').createIndex({ shop_id: 1, receiver_id: 1, day: 1 }, {
+    partialFilterExpression: { kind: 'payment' },
+  });
+  await db.collection('audit_events').createIndex({ shop_id: 1, actor_id: 1, created_at: 1 });
   for await (const { id } of db.collection('shops').find({}, { projection: { id: 1 } })) {
     await seedWorkspaceLock(db, id);
   }
@@ -267,6 +271,24 @@ export async function createMongoLedger(client, db) {
     });
   }
 
+  function moderatorActivity(shop, actorId, day) {
+    const [start, end] = activityWindow(day);
+    return read(shop, async () => {
+      const collection = await db.collection('entries').aggregate([
+        { $match: shopFilter({ receiver_id: actorId, day, kind: 'payment' }) },
+        { $group: { _id: null, amount: { $sum: '$amount' }, count: { $sum: 1 } } },
+        { $project: { _id: 0, amount: 1, count: 1 } },
+      ], options()).next();
+      const activity = await db.collection('audit_events').aggregate([
+        { $match: shopFilter({ actor_id: actorId, created_at: { $gte: start, $lt: end } }) },
+        { $group: { _id: { resource: '$resource', action: '$action' }, count: { $sum: 1 } } },
+        { $project: { _id: 0, resource: '$_id.resource', action: '$_id.action', count: 1 } },
+        { $sort: { resource: 1, action: 1 } },
+      ], options()).toArray();
+      return { day, collection: collection ?? { amount: 0, count: 0 }, activity };
+    });
+  }
+
   function dashboard(shop, value) {
     const day = date(value);
     return read(shop, async () => {
@@ -308,6 +330,6 @@ export async function createMongoLedger(client, db) {
     updatePayment: (shop, id, input) => changeEntry(shop, id, 'payment', { amount: units(input.amount, 2, 'জমার পরিমাণ') }),
     deleteSale: (shop, id, confirmation) => changeEntry(shop, id, 'sale', null, confirmation),
     deletePayment: (shop, id, confirmation) => changeEntry(shop, id, 'payment', null, confirmation),
-    dashboard, history, offlineSnapshot: snapshot, offlineWrite,
+    dashboard, history, moderatorActivity, offlineSnapshot: snapshot, offlineWrite,
   };
 }

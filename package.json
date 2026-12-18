@@ -10,7 +10,7 @@
     "build:next": "node web/build.mjs",
     "build:vercel": "node web/build.mjs --accounts",
     "preview:next": "node web/serve.mjs",
-    "preview:next:accounts": "node web/serve.mjs --accounts",
+    "preview:next:accounts": "node --env-file-if-exists=.env.local web/serve.mjs --accounts",
     "migrate:mongo": "node migrate-mongo.js",
     "start:mongo": "node server.js --mongo"
   },

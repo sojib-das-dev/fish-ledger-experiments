@@ -5,7 +5,7 @@
   "outputDirectory": "web/out",
   "rewrites": [
     {
-      "source": "/api/:ledgerRoute((?:auth|owner|super|shops)(?:/[a-z0-9-]+)*)",
+      "source": "/api/:ledgerRoute((?:auth|owner|super|shops|profile)(?:/[a-z0-9-]+)*)",
       "destination": "/api/ledger?ledgerRoute=:ledgerRoute"
     }
   ],
