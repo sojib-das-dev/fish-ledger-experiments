@@ -290,6 +290,32 @@ async function verifyWorkspaceBackend(t, mongo = false) {
   await request(root + 'entries/' + secondDeposit.id, 200, { cookie: owner, method: 'DELETE', body: { kind: 'payment', confirmation: 'confirm' } });
   assert.deepEqual((await get(secondPath, 200, owner)).collection, { amount: 0, count: 0 });
 
+  const { json: disposableBuyer } = await post(root + 'buyers', 201,
+    { name: 'মুছার পরীক্ষার পাইকার', market: 'বাজার', openingAmount: '40' }, owner);
+  await post(root + 'entries', 201,
+    { buyerId: disposableBuyer.id, day: today(), kind: 'payment', amount: '10' }, owner);
+  const deletePath = root + 'buyers/' + disposableBuyer.id;
+  const confirmation = { confirmation: 'CONFIRM' };
+  const deleteRequest = (status, cookie, body) => request(deletePath, status, { cookie, method: 'DELETE', body });
+  await deleteRequest(403, secondAssistant, confirmation);
+  await patch('owner/assistants/' + secondId, 200, { active: true, permissions: ['buyers'] }, owner);
+  await deleteRequest(403, secondAssistant, confirmation);
+  await patch('owner/assistants/' + secondId, 200, { active: true, permissions: ['buyers', 'corrections'] }, owner);
+  await request('shops/' + otherId + '/buyers/' + foreignBuyer.id, 404,
+    { cookie: secondAssistant, method: 'DELETE', body: confirmation });
+  await deleteRequest(400, secondAssistant, {});
+  const snapshot = await get(root + 'offline', 200, secondAssistant);
+  const operation = { accountId: secondId, uuid: randomUUID(), resource: 'buyers', id: disposableBuyer.id, method: 'DELETE',
+    fields: confirmation, expected: mutationVersion(snapshot, 'buyers', disposableBuyer.id, 'DELETE', confirmation) };
+  const firstDelete = await post(root + 'offline', 200, operation, secondAssistant);
+  assert.deepEqual((await post(root + 'offline', 200, operation, secondAssistant)).json, firstDelete.json);
+  const remaining = await get(root + 'offline', 200, owner);
+  assert.ok(!remaining.buyers.some((row) => row.id === disposableBuyer.id));
+  assert.ok(!remaining.entries.some((row) => row.buyerId === disposableBuyer.id));
+  await get('shops/' + otherId + '/history/' + foreignBuyer.id, 200, other);
+  assert.ok((await get('owner/audit', 200, owner)).some((row) =>
+    row.resource === 'buyers' && row.action === 'delete' && row.record_id === disposableBuyer.id && row.actor_id === secondId));
+
   if (mongo) {
     assert.equal(await db.collection('subscription_renewals').countDocuments({ reference: renewal.reference }), 1);
     await db.collection('workspaces').updateOne({ _id: user.shopId }, { $set: { expires: '2000-01-01' } });

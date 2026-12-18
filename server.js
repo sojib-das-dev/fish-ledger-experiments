@@ -98,7 +98,6 @@ export function createLedgerRequestListener({ ledger, workspaceLedger = ledger, 
      throw new InputError('লেনদেনের ধরন বাছুন।');
    }
    if (user.role === 'owner' || method === 'GET') return;
-   if (method === 'DELETE' && resource === 'buyers') throw new AccessError(403, 'শুধু মালিক পাইকার মুছতে পারবেন।');
    const capabilities = user.permissions;
    const needs = resource === 'entries' ? { opening: 'buyers', sale: 'sales', payment: 'payments' }[input?.kind] : resource;
    if (!capabilities.includes(needs) || ((method !== 'POST' || input?.kind === 'opening' || input?.openingAmount) && !capabilities.includes('corrections'))) {

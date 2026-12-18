@@ -29,7 +29,7 @@ export default function BuyerHistory() {
             </div>
           </header>
           <div id="history-detail" aria-live="polite"></div>
-          <button type="button" className="action-button danger-outline" data-allow="owner" id="delete-buyer" onClick={ledgerAction('deleteBuyer')} title="পাইকার মুছুন" aria-label="পাইকার মুছুন" hidden><span data-icon="trash"></span></button>
+          <button type="button" className="action-button danger-outline" data-allow="buyers corrections" id="delete-buyer" onClick={ledgerAction('deleteBuyer')} title="পাইকার মুছুন" aria-label="পাইকার মুছুন" hidden><span data-icon="trash"></span></button>
         </div>
       </div>
     </section>

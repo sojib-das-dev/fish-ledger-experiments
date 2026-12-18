@@ -424,7 +424,7 @@ async function renderHistory(keepOpen = false) {
   byId('history').toggleAttribute('data-buyer-selected', Boolean(buyer));
   state.historyDays = new Map();
   byId('history-toolbar').hidden = !buyer;
-  byId('delete-buyer').hidden = !buyer;
+  byId('delete-buyer').hidden = !buyer || !may('buyers', 'corrections');
   byId('history-buyer-name').innerHTML = buyer ? buyerLabel(buyer) : '';
   renderBuyerPhone(buyer);
   byId('clear-history-day').hidden = !byId('history-day').value;
@@ -800,6 +800,7 @@ bindFormAction('saveUpdate', updateForm, 'submit', async (event) => {
   }
 });
 bindFormAction('deleteBuyer', byId('delete-buyer'), 'click', () => {
+  if (!may('buyers', 'corrections')) return;
   const buyer = state.data.buyers.find((item) => item.id === state.historyBuyer);
   if (buyer) openDelete('buyers', buyer.id, buyer);
 });
